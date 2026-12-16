@@ -350,33 +350,14 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Right Column: Hero Visual Card with Brand Logo */}
+            {/* Right Column: Brand logo */}
             <div className="lg:col-span-5">
-              <div className="relative isolate mx-auto w-full max-w-md lg:max-w-none">
-                {/* Decorative background glow */}
-                <div className="absolute -inset-4 rounded-[2.5rem] bg-gradient-to-tr from-[#E25C00]/15 via-[#e8e5dc]/35 to-transparent blur-2xl -z-10" />
-
-                <div className="relative aspect-[4/5] sm:aspect-[4/4.5] overflow-hidden rounded-[2.25rem] border-2 border-[#e7e4d8] bg-[#eeece4] shadow-2xl flex flex-col items-center justify-center p-4 sm:p-6">
-                  {/* Top Badge on card */}
-                  <div className="absolute top-5 left-5 right-5 flex items-center justify-between z-10">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/90 px-3.5 py-1.5 text-xs font-bold text-[#E25C00] shadow-2xs backdrop-blur-md">
-                      <Flaticon name="compass" variant="rr" className="text-xs text-[#E25C00]" />
-                      Titik 0 Km Dieng
-                    </span>
-                  </div>
-
-                  {/* Product preview uses the same live catalog image and backdrop. */}
-                  <div className="flex-1 flex items-center justify-center w-full px-2 sm:px-4 py-14 sm:py-16">
-                    <img
-                      src={products[0]?.image || "/images/hero-dieng.jpg"}
-                      alt={products[0]?.name || "Oleh-oleh khas Dieng"}
-                      className="h-full w-full object-contain transition duration-500 hover:scale-[1.03]"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
-                      }}
-                    />
-                  </div>
-                </div>
+              <div className="mx-auto w-full max-w-xl overflow-hidden rounded-3xl border border-[#164b35] bg-[#164b35] shadow-xl">
+                <img
+                  src="/images/logo-d-oleh2.png"
+                  alt="Logo D’Oleh-Oleh Dieng"
+                  className="block h-auto w-full"
+                />
               </div>
             </div>
           </div>

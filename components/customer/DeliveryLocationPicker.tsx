@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Flaticon } from "@/components/ui/Flaticon";
 
 const ORIGIN = {
@@ -31,13 +31,15 @@ export default function DeliveryLocationPicker({onEligibilityChange}:{onEligibil
   const [center,setCenter]=useState<Point>(ORIGIN);
   const [pin,setPin]=useState<Point>(ORIGIN);
   const [zoom,setZoom]=useState(11);
+  const [locationMessage,setLocationMessage]=useState("");
+  const [isLocating,setIsLocating]=useState(false);
   const mapRef=useRef<HTMLDivElement>(null);
   const centerPx=useMemo(()=>project(center,zoom),[center,zoom]);
   const pinPx=useMemo(()=>project(pin,zoom),[pin,zoom]);
   const distance=distanceKm(ORIGIN,pin);
   const eligible=distance<=8;
   
-  useMemo(()=>{
+  useEffect(()=>{
     if(onEligibilityChange) onEligibilityChange(eligible);
   },[eligible,onEligibilityChange]);
   const centerTileX=Math.floor(centerPx.x/TILE_SIZE), centerTileY=Math.floor(centerPx.y/TILE_SIZE);
@@ -53,18 +55,37 @@ export default function DeliveryLocationPicker({onEligibilityChange}:{onEligibil
     setPin(point);
   }
   function useDeviceLocation() {
-    if(!navigator.geolocation) return;
+    if(!window.isSecureContext) {
+      setLocationMessage("Lokasi otomatis hanya tersedia melalui koneksi aman (HTTPS). Pilih titik langsung pada peta.");
+      return;
+    }
+    if(!navigator.geolocation) {
+      setLocationMessage("Browser ini tidak mendukung lokasi otomatis. Pilih titik langsung pada peta.");
+      return;
+    }
+    setIsLocating(true);
+    setLocationMessage("");
     navigator.geolocation.getCurrentPosition(position=>{
       const point={lat:position.coords.latitude,lng:position.coords.longitude};
       setCenter(point);setPin(point);setZoom(15);
-    },()=>{}, {enableHighAccuracy:true,timeout:10000,maximumAge:30000});
+      setLocationMessage("Lokasi Anda sudah dipilih. Ketuk peta untuk mengubah titik pengantaran.");
+      setIsLocating(false);
+    },error=>{
+      setLocationMessage(error.code===1
+        ? "Izin lokasi ditolak. Izinkan akses lokasi di pengaturan Safari, atau ketuk titik tujuan pada peta."
+        : error.code===3
+          ? "Lokasi belum ditemukan. Coba lagi atau ketuk titik tujuan pada peta."
+          : "Lokasi tidak dapat diakses. Periksa pengaturan lokasi, atau ketuk titik tujuan pada peta.");
+      setIsLocating(false);
+    }, {enableHighAccuracy:true,timeout:15000,maximumAge:30000});
   }
   const googleUrl=`https://www.google.com/maps/search/?api=1&query=${pin.lat},${pin.lng}`;
   const googleEmbed=`https://maps.google.com/maps?q=${pin.lat},${pin.lng}&z=15&output=embed`;
   const markerLeft=pinPx.x-centerPx.x, markerTop=pinPx.y-centerPx.y;
   return <div className="space-y-2.5">
-    <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-semibold">Tentukan titik antar</p><p className="mt-0.5 text-xs text-[#77766f]">Ketuk peta untuk meletakkan pin lokasi pengantaran.</p></div></div>
-    <div ref={mapRef} onClick={chooseFromMap} role="application" aria-label="Peta pemilihan alamat pengantaran" className="relative h-[300px] cursor-crosshair overflow-hidden rounded-2xl border border-[#dedbd1] bg-[#e8e7df]">
+    <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-semibold">Tentukan titik antar</p><p className="mt-0.5 text-xs text-[#77766f]">Pilih lokasi otomatis atau ketuk peta pada titik pengantaran.</p></div><button type="button" onClick={useDeviceLocation} disabled={isLocating} className="min-h-11 rounded-lg border border-[#d8d5ca] bg-white px-3 py-2 text-xs font-semibold text-[#292a23] hover:bg-[#f8f7f2] disabled:cursor-wait disabled:opacity-60">{isLocating?"Mencari lokasi…":"Gunakan lokasi saya"}</button></div>
+    {locationMessage&&<p role="status" aria-live="polite" className="rounded-lg bg-[#f5f3ed] px-3 py-2 text-xs leading-relaxed text-[#57534e]">{locationMessage}</p>}
+    <div ref={mapRef} onClick={chooseFromMap} role="application" aria-label="Peta pemilihan alamat pengantaran" className="relative h-[300px] cursor-crosshair touch-manipulation overflow-hidden rounded-2xl border border-[#dedbd1] bg-[#e8e7df]">
       {tiles.map(tile=><img key={`${zoom}-${tile.tx}-${tile.ty}`} aria-hidden="true" draggable={false} src={`https://tile.openstreetmap.org/${zoom}/${tile.tx}/${tile.ty}.png`} alt="" className="pointer-events-none absolute max-w-none select-none" style={{width:TILE_SIZE,height:TILE_SIZE,left:`calc(50% + ${tile.left}px)`,top:`calc(50% + ${tile.top}px)`}}/>)}
       <div className="pointer-events-none absolute z-10" style={{left:`calc(50% + ${markerLeft}px)`,top:`calc(50% + ${markerTop}px)`,transform:"translate(-50%, -100%)"}}><Flaticon name="marker" variant="sr" className="text-3xl text-rose-600 drop-shadow-[0_2px_4px_rgba(0,0,0,.4)]"/><span className="sr-only">Pin lokasi pengantaran</span></div>
       <div className="absolute bottom-2 left-2 rounded bg-white/90 px-2 py-1 text-[10px] text-[#55554e]">© OpenStreetMap</div>
