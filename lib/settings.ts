@@ -10,6 +10,7 @@ export interface StoreSettings {
   admin_whatsapp: string;
   admin_whatsapp_display: string;
   qris_image_url: string;
+  catalog_background_url: string;
   qris_merchant_name: string;
   store_name: string;
   store_address: string;
@@ -18,12 +19,37 @@ export interface StoreSettings {
   updated_at: string;
 }
 
-const SETTINGS_FILE_PATH = path.join(process.cwd(), "data", "settings.json");
+export type PublicStoreSettings = Omit<StoreSettings, "couriers">;
+
+export function toPublicStoreSettings(settings: StoreSettings): PublicStoreSettings {
+  return {
+    admin_whatsapp: settings.admin_whatsapp,
+    admin_whatsapp_display: settings.admin_whatsapp_display,
+    qris_image_url: settings.qris_image_url,
+    catalog_background_url: settings.catalog_background_url,
+    qris_merchant_name: settings.qris_merchant_name,
+    store_name: settings.store_name,
+    store_address: settings.store_address,
+    store_hours: settings.store_hours,
+    updated_at: settings.updated_at,
+  };
+}
+
+const SETTINGS_DIR = path.join(process.cwd(), "data");
+const SAMPLE_SETTINGS_FILE_PATH = path.join(SETTINGS_DIR, "settings.json");
+const LOCAL_SETTINGS_FILE_PATH = path.join(SETTINGS_DIR, "settings.local.json");
+
+function getSettingsWritePath(): string {
+  return process.env.NODE_ENV === "production"
+    ? SAMPLE_SETTINGS_FILE_PATH
+    : LOCAL_SETTINGS_FILE_PATH;
+}
 
 export const DEFAULT_SETTINGS: StoreSettings = {
   admin_whatsapp: "083122046357",
   admin_whatsapp_display: "0831-2204-6357",
   qris_image_url: "",
+  catalog_background_url: "/images/catalog-background-dieng.png",
   qris_merchant_name: "D OLEH - OLEH DIENG",
   store_name: "D OLEH - OLEH",
   store_address: "Titik 0 Km Dieng, Kejajar, Wonosobo, Jawa Tengah",
@@ -74,12 +100,15 @@ function normalizeSettings(parsed: any): StoreSettings {
 
 function readLocalSettings(): StoreSettings | null {
   try {
-    if (fs.existsSync(SETTINGS_FILE_PATH)) {
-      const raw = fs.readFileSync(SETTINGS_FILE_PATH, "utf-8");
+    const settingsPath = fs.existsSync(LOCAL_SETTINGS_FILE_PATH)
+      ? LOCAL_SETTINGS_FILE_PATH
+      : SAMPLE_SETTINGS_FILE_PATH;
+    if (fs.existsSync(settingsPath)) {
+      const raw = fs.readFileSync(settingsPath, "utf-8");
       return normalizeSettings(JSON.parse(raw));
     }
   } catch (err) {
-    console.warn("[settings] Failed to read settings.json:", err);
+    console.warn("[settings] Failed to read local settings:", err);
   }
   return null;
 }
@@ -87,11 +116,12 @@ function readLocalSettings(): StoreSettings | null {
 function writeLocalSettingsSafe(settings: StoreSettings): void {
   // Never throw on read-only serverless filesystems (e.g. Vercel /var/task)
   try {
-    const dir = path.dirname(SETTINGS_FILE_PATH);
+    const settingsPath = getSettingsWritePath();
+    const dir = path.dirname(settingsPath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(settings, null, 2), "utf-8");
+    fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf-8");
   } catch {
     // Non-fatal in production serverless environment
   }
@@ -117,12 +147,14 @@ export async function getStoreSettings(): Promise<StoreSettings> {
     console.warn("[settings] Neon read fallback:", err);
   }
 
-  // 2. Fallback to local file
-  const local = readLocalSettings();
-  if (local) return local;
+  // 2. Fallback to local file (development only)
+  if (process.env.NODE_ENV !== "production") {
+    const local = readLocalSettings();
+    if (local) return local;
+    writeLocalSettingsSafe(DEFAULT_SETTINGS);
+  }
 
   // 3. Default
-  writeLocalSettingsSafe(DEFAULT_SETTINGS);
   return DEFAULT_SETTINGS;
 }
 

@@ -113,6 +113,11 @@ export interface Order {
   whatsapp_confirmation_sent_at?: string;
   payment_proof_url?: string;
   payment_proof_uploaded_at?: string;
+  access_token_hash?: string;
+  stock_reserved?: boolean;
+  stock_restored?: boolean;
+  idempotency_key?: string;
+  idempotency_payload_hash?: string;
 }
 
 export interface DiolehProduct {

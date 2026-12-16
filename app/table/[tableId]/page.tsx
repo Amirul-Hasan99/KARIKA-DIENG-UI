@@ -495,7 +495,7 @@ export default function TableOrderPage() {
                   </div>
                   <p className="text-xs font-semibold text-slate-700">Keranjang masih kosong</p>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Silakan klik "Pilih" pada menu untuk menambahkan.
+                    Silakan klik &quot;Pilih&quot; pada menu untuk menambahkan.
                   </p>
                 </div>
               ) : (
@@ -512,7 +512,7 @@ export default function TableOrderPage() {
                           )}
                           {cartItem.notes && (
                             <p className="text-[10px] text-amber-700 italic mt-0.5">
-                              "{cartItem.notes}"
+                              &quot;{cartItem.notes}&quot;
                             </p>
                           )}
                           <p className="font-semibold text-amber-600 mt-1">

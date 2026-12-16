@@ -1,104 +1,185 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Order, OrderItem } from "@/types";
-import { saveOrder } from "@/lib/order-store";
+import {
+  CheckoutConflictError,
+  createOrderWithStockReservation,
+} from "@/lib/order-store";
 import { generateOrderNumber } from "@/lib/utils";
-import { getAllKarikaProducts } from "@/lib/karika-products";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
+import { isValidEarthCoordinates, parseJsonBodyWithLimit } from "@/lib/validation";
+import {
+  computeCheckoutPayloadHash,
+  deriveIdempotentOrderAccessToken,
+  setOrderAccessCookie,
+  verifyOrderOwnershipFromRequest,
+} from "@/lib/order-auth";
 
 const MAX_RADIUS_KM = 8;
 const MIN_ITEMS = 5;
-const distanceKm = (a: {lat:number;lng:number}, b: {lat:number;lng:number}) => {
-  const rad = (n:number) => n * Math.PI / 180;
-  const dLat = rad(b.lat-a.lat), dLng = rad(b.lng-a.lng);
-  const h = Math.sin(dLat/2)**2 + Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLng/2)**2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1-h));
+const MAX_DISTINCT_ITEMS = 50;
+const MAX_TOTAL_QTY = 200;
+
+const distanceKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+  const rad = (n: number) => (n * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 };
 
 export async function POST(req: NextRequest) {
   try {
-    // Validate request inputs safely
-    const body = await req.json();
-    const { customerName, customerPhone, address, coordinates, items, paymentType } = body;
-    
-    // Strict Input Validation
+    const clientIp = extractClientIp(req);
+    const rate = await checkRateLimit(`checkout:${clientIp}`, 12, 5 * 60 * 1000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          error: rate.storeUnavailable
+            ? "Layanan checkout sementara tidak tersedia. Silakan coba beberapa saat lagi."
+            : "Terlalu banyak permintaan checkout. Silakan tunggu beberapa menit.",
+        },
+        { status: rate.storeUnavailable ? 503 : 429 }
+      );
+    }
+
+    const parsed = await parseJsonBodyWithLimit<{
+      customerName?: unknown;
+      customerPhone?: unknown;
+      address?: unknown;
+      coordinates?: unknown;
+      items?: unknown;
+      paymentType?: unknown;
+      idempotencyKey?: unknown;
+    }>(req, 32 * 1024);
+
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+    }
+
+    const { customerName, customerPhone, address, coordinates, items, paymentType, idempotencyKey: bodyIdemKey } = parsed.data;
+    const rawIdemKey = req.headers.get("idempotency-key") || (typeof bodyIdemKey === "string" ? bodyIdemKey : undefined);
+    const idempotencyKey = rawIdemKey ? rawIdemKey.trim() : "";
+    if (!idempotencyKey || !/^[a-zA-Z0-9_-]{16,128}$/.test(idempotencyKey)) {
+      return NextResponse.json(
+        { error: "Idempotency-Key wajib disertakan (16-128 karakter alfanumerik, '-', atau '_')." },
+        { status: 400 }
+      );
+    }
+
     const errors: string[] = [];
-    if (typeof customerName !== "string" || customerName.trim().length < 2) errors.push("Nama tidak valid");
-    if (typeof customerPhone !== "string" || customerPhone.replace(/\D/g, "").length < 9) errors.push("Nomor telepon tidak valid");
-    if (typeof address !== "string" || address.trim().length < 8) errors.push("Alamat tidak valid");
-    if (!coordinates || !Number.isFinite(coordinates.lat) || !Number.isFinite(coordinates.lng)) errors.push("Lokasi tidak valid");
-    if (!Array.isArray(items) || items.length === 0) errors.push("Item tidak valid");
-    if (!["qris", "cod"].includes(paymentType)) errors.push("Metode pembayaran tidak valid");
+    if (typeof customerName !== "string" || customerName.trim().length < 2 || customerName.trim().length > 120) {
+      errors.push("Nama harus 2-120 karakter");
+    }
+    const phoneDigits = typeof customerPhone === "string" ? customerPhone.replace(/\D/g, "") : "";
+    if (phoneDigits.length < 9 || phoneDigits.length > 15) {
+      errors.push("Nomor telepon tidak valid");
+    }
+    if (typeof address !== "string" || address.trim().length < 8 || address.trim().length > 500) {
+      errors.push("Alamat harus 8-500 karakter");
+    }
+    if (!isValidEarthCoordinates(coordinates)) {
+      errors.push("Koordinat lokasi tidak valid");
+    }
+    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_DISTINCT_ITEMS) {
+      errors.push(`Daftar item harus 1-${MAX_DISTINCT_ITEMS} jenis produk`);
+    }
+    if (paymentType !== "qris" && paymentType !== "cod") {
+      errors.push("Metode pembayaran harus 'qris' atau 'cod'");
+    }
 
     if (errors.length > 0) {
       return NextResponse.json({ error: "Data pesanan tidak valid.", details: errors }, { status: 422 });
     }
 
-    const quantity = items.reduce((sum: number, item: {qty?: number}) => sum + (Number.isSafeInteger(item.qty) && item.qty! > 0 && item.qty! <= 99 ? item.qty! : 0), 0);
-    if (quantity < MIN_ITEMS) return NextResponse.json({ error: `Minimum pembelian ${MIN_ITEMS} item.` }, { status: 400 });
-    if (items.some((item: {qty?:number}) => !Number.isSafeInteger(item.qty) || item.qty! <= 0 || item.qty! > 99)) return NextResponse.json({ error: "Jumlah item tidak valid." }, { status: 400 });
-    
-    // Titik Nol Dieng coordinates default fallback
+    const validatedCoords = coordinates as { lat: number; lng: number };
+    const validatedItems = items as Array<{ productId?: unknown; qty?: unknown }>;
+
+    for (const item of validatedItems) {
+      if (typeof item?.productId !== "string" || !item.productId.trim() || item.productId.length > 120) {
+        return NextResponse.json({ error: "Identitas produk tidak valid." }, { status: 400 });
+      }
+      if (typeof item.qty !== "number" || !Number.isSafeInteger(item.qty) || item.qty <= 0 || item.qty > 99) {
+        return NextResponse.json({ error: "Jumlah item tidak valid (1-99)." }, { status: 400 });
+      }
+    }
+
+    const normalizedItems = validatedItems.map((item) => ({
+      productId: (item.productId as string).trim(),
+      qty: item.qty as number,
+    }));
+
+    const totalQty = normalizedItems.reduce((sum, item) => sum + item.qty, 0);
+    if (totalQty < MIN_ITEMS) {
+      return NextResponse.json({ error: `Minimum pembelian ${MIN_ITEMS} item.` }, { status: 400 });
+    }
+    if (totalQty > MAX_TOTAL_QTY) {
+      return NextResponse.json({ error: `Maksimum pembelian ${MAX_TOTAL_QTY} item per pesanan.` }, { status: 400 });
+    }
+
     const originLat = Number(process.env.STORE_LAT || "-7.204176");
     const originLng = Number(process.env.STORE_LNG || "109.911214");
-    const origin = { lat: originLat, lng: originLng };
-    const distance = distanceKm(origin, coordinates);
-    if (distance > MAX_RADIUS_KM) return NextResponse.json({ error: "Alamat berada di luar radius pengiriman 8 km dari Titik Nol Dieng." }, { status: 400 });
+    const distance = distanceKm({ lat: originLat, lng: originLng }, validatedCoords);
+    if (distance > MAX_RADIUS_KM) {
+      return NextResponse.json(
+        { error: "Alamat berada di luar radius pengiriman 8 km dari Titik Nol Dieng." },
+        { status: 400 }
+      );
+    }
 
-    const catalogProducts = await getAllKarikaProducts();
-    const catalogMap = new Map<string, { name: string; price: number; is_available: boolean }>(
-      catalogProducts.map((p) => [p.id, { name: p.name, price: p.price, is_available: p.is_available !== false }])
-    );
-
-    const orderItems: OrderItem[] = items.map((item: { productId: string; qty: number }) => {
-      const product = catalogMap.get(item.productId);
-      if (!product || product.is_available !== true || !Number.isSafeInteger(product.price) || product.price <= 0) {
-        throw new Error("Produk belum tersedia atau belum memiliki harga yang dikonfirmasi.");
-      }
-      const qty = Number(item.qty);
-      return {
-        menu_id: item.productId,
-        name: String(product.name),
-        price: product.price,
-        qty,
-        selected_modifiers: [],
-        subtotal: product.price * qty,
-      };
-    });
-    const totalAmount = orderItems.reduce((sum, item) => sum + item.subtotal, 0);
     const orderNumber = generateOrderNumber("DELIVERY");
     const orderId = `ord_${crypto.randomUUID()}`;
-
-    const now = new Date().toISOString();
-    const order = {
-      id: orderId,
-      order_number: orderNumber,
-      table_id: "delivery",
-      table_number: "delivery",
-      customer_name: customerName.trim(),
-      customer_phone: customerPhone.trim(),
-      delivery_address: address.trim(),
-      coordinates,
-      delivery_distance_km: Number(distance.toFixed(2)),
-      items: orderItems,
-      total_amount: totalAmount,
-      payment_status: "pending",
-      order_status: "received",
-      delivery_status: "pending",
-      payment_type: paymentType,
-      created_at: now,
-      updated_at: now,
-    } satisfies Order;
-    await saveOrder(order);
-    return NextResponse.json({
-      success: true,
-      orderId,
-      orderNumber,
-      paymentType,
-      totalAmount,
-      deliveryDistanceKm: Number(distance.toFixed(2)),
-      coordinates,
-      address: address.trim(),
+    const { rawToken, tokenHash } = deriveIdempotentOrderAccessToken(orderId, idempotencyKey);
+    const idempotencyPayloadHash = computeCheckoutPayloadHash({
+      customerName: (customerName as string).trim(),
+      customerPhone: (customerPhone as string).trim(),
+      address: (address as string).trim(),
+      coordinates: validatedCoords,
+      paymentType: paymentType as string,
+      items: normalizedItems,
     });
-  } catch (error) {
+
+    const { order, replayed } = await createOrderWithStockReservation({
+      id: orderId,
+      orderNumber,
+      customerName: (customerName as string).trim(),
+      customerPhone: (customerPhone as string).trim(),
+      address: (address as string).trim(),
+      coordinates: validatedCoords,
+      deliveryDistanceKm: Number(distance.toFixed(2)),
+      paymentType: paymentType as "qris" | "cod",
+      requestedItems: normalizedItems,
+      accessTokenHash: tokenHash,
+      idempotencyKey,
+      idempotencyPayloadHash,
+    });
+
+    const response = NextResponse.json({
+      success: true,
+      idempotentReplay: replayed,
+      orderId: order.id,
+      orderNumber: order.order_number,
+      paymentType: order.payment_type,
+      totalAmount: order.total_amount,
+      deliveryDistanceKm: order.delivery_distance_km,
+    });
+
+    if (!replayed) {
+      setOrderAccessCookie(response, order.id, rawToken);
+    } else if (!verifyOrderOwnershipFromRequest(req, order)) {
+      // First response/cookie was not received by the browser (or parallel retry without cookie):
+      // Re-derive the deterministic HMAC token for (order.id, idempotencyKey) without rotating DB hash,
+      // so concurrent retries never invalidate each other's cookies.
+      const replayToken = deriveIdempotentOrderAccessToken(order.id, idempotencyKey);
+      if (order.access_token_hash === replayToken.tokenHash) {
+        setOrderAccessCookie(response, order.id, replayToken.rawToken);
+      }
+    }
+    return response;
+  } catch (error: unknown) {
+    if (error instanceof CheckoutConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     console.error("[checkout-error]", error);
     return NextResponse.json({ error: "Checkout gagal. Silakan coba lagi." }, { status: 500 });
   }

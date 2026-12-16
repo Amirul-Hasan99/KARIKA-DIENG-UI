@@ -11,25 +11,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
+import {
+  buildActiveOrderStoragePayload,
+  buildCheckoutSuccessDisplay,
+  CheckoutSuccessDisplayState,
+  clearIdempotencyStateOnDefiniteOutcome,
+  computeClientPayloadHash,
+  handleCheckoutModalClose,
+  markIdempotencyAttemptUncertain,
+  MinimalActiveOrderStorage,
+  readStoredIdempotencyState,
+  resolveIdempotencyStateForPayload,
+} from "@/lib/checkout-idempotency";
 
 const rupiah = (n: number) => `Rp${n.toLocaleString("id-ID")}`;
 type Product = KarikaProduct;
 
-interface ActiveOrderState {
-  orderId: string;
-  orderNumber: string;
-  customerName?: string;
-  customerPhone?: string;
-  address?: string;
-  coordinates?: { lat: number; lng: number };
-  deliveryDistanceKm?: number;
-  items?: any[];
-  totalAmount?: number;
-  paymentType?: string;
-  paymentStatus?: string;
-  deliveryStatus?: string;
-  updatedAt?: string;
-}
+type ActiveOrderState = MinimalActiveOrderStorage;
 
 const deliveryStatusText: Record<string, { label: string; color: string }> = {
   pending: { label: "Menunggu Konfirmasi Toko", color: "bg-amber-100 text-amber-900 border-amber-300" },
@@ -49,8 +47,18 @@ export default function CatalogPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [payment, setPayment] = useState<"qris" | "cod">("qris");
-  const [createdSuccessOrder, setCreatedSuccessOrder] = useState<ActiveOrderState | null>(null);
+  const [hasUncertainCheckout, setHasUncertainCheckout] = useState(false);
+  const [uncertainMismatch, setUncertainMismatch] = useState(false);
+  const [createdSuccessOrder, setCreatedSuccessOrder] = useState<CheckoutSuccessDisplayState | null>(null);
   const [countdown, setCountdown] = useState<number>(5);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const existing = readStoredIdempotencyState(window.sessionStorage);
+    if (existing?.status === "uncertain") {
+      setHasUncertainCheckout(true);
+    }
+  }, []);
 
   // Auto-redirect countdown to tracking page when checkout succeeds
   useEffect(() => {
@@ -138,8 +146,16 @@ export default function CatalogPage() {
   }, []);
 
   const change = (id: string, delta: number) => {
+    const prod = products.find((p) => p.id === id);
+    const maxAllowed = prod
+      ? prod.is_available === false
+        ? 0
+        : Math.min(99, Math.max(0, Math.floor(Number(prod.stock_qty ?? 0) || 0)))
+      : 99;
+
     setCart((c) => {
-      const n = { ...c, [id]: Math.max(0, Math.min(99, (c[id] || 0) + delta)) };
+      const nextVal = Math.max(0, Math.min(maxAllowed, (c[id] || 0) + delta));
+      const n = { ...c, [id]: nextVal };
       if (!n[id]) delete n[id];
       try {
         localStorage.setItem("karika_cart", JSON.stringify(n));
@@ -164,21 +180,16 @@ export default function CatalogPage() {
         if (res.ok) {
           const data = await res.json();
           if (data.order) {
-            const updated: ActiveOrderState = {
+            const updated: ActiveOrderState = buildActiveOrderStoragePayload({
               orderId: data.order.id,
               orderNumber: data.order.order_number,
-              customerName: data.order.customer_name,
-              customerPhone: data.order.customer_phone,
-              address: data.order.delivery_address || parsed.address,
-              coordinates: data.order.coordinates || parsed.coordinates,
               deliveryDistanceKm: data.order.delivery_distance_km ?? parsed.deliveryDistanceKm,
-              items: data.order.items || parsed.items,
               totalAmount: data.order.total_amount,
               paymentType: data.order.payment_type,
               paymentStatus: data.order.payment_status,
               deliveryStatus: data.order.delivery_status || "pending",
               updatedAt: new Date().toISOString(),
-            };
+            });
             setActiveOrder(updated);
             localStorage.setItem("karika_active_order", JSON.stringify(updated));
             return;
@@ -219,50 +230,95 @@ export default function CatalogPage() {
 
   async function submitOrder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
     setError("");
     const f = new FormData(event.currentTarget);
-    const lat = Number(f.get("lat")),
-      lng = Number(f.get("lng"));
+    const lat = Number(f.get("lat"));
+    const lng = Number(f.get("lng"));
+    const orderItemsPayload = products
+      .filter((p) => cart[p.id])
+      .map((p) => ({ productId: p.id, qty: cart[p.id] }));
+
+    const storage = typeof window !== "undefined" ? window.sessionStorage : null;
+    const payloadHash = computeClientPayloadHash({
+      customerName: String(f.get("name") || ""),
+      customerPhone: String(f.get("phone") || ""),
+      address: String(f.get("address") || ""),
+      coordinates: { lat, lng },
+      paymentType: payment,
+      items: orderItemsPayload,
+    });
+
+    const resolved = resolveIdempotencyStateForPayload(storage, payloadHash);
+    if (resolved.action === "uncertain_payload_mismatch") {
+      setHasUncertainCheckout(true);
+      setUncertainMismatch(true);
+      setError(
+        "Data pesanan berubah setelah percobaan checkout yang belum pasti. Gunakan data semula untuk memulihkan pesanan tanpa duplikat, atau periksa Lacak Pesanan sebelum memulai checkout baru."
+      );
+      return;
+    }
+
+    const activeIdemKey = resolved.state.key;
+    markIdempotencyAttemptUncertain(storage, activeIdemKey, payloadHash);
+    setHasUncertainCheckout(true);
+    setUncertainMismatch(false);
+    setBusy(true);
+
     try {
       const response = await fetch("/api/orders/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": activeIdemKey,
+        },
         body: JSON.stringify({
           customerName: f.get("name"),
           customerPhone: f.get("phone"),
           address: f.get("address"),
           coordinates: { lat, lng },
           paymentType: payment,
-          items: products
-            .filter((p) => cart[p.id])
-            .map((p) => ({ productId: p.id, qty: cart[p.id] })),
+          idempotencyKey: activeIdemKey,
+          items: orderItemsPayload,
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Checkout belum dapat diproses.");
+      if (!response.ok) {
+        if (response.status === 400 || response.status === 422) {
+          // Definite validation rejection before order creation
+          clearIdempotencyStateOnDefiniteOutcome(storage);
+          setHasUncertainCheckout(false);
+        }
+        throw new Error(data.error || "Checkout belum dapat diproses.");
+      }
 
-      // Save to localStorage so buyer NEVER loses their order status!
-      const activeOrderData: ActiveOrderState = {
+      clearIdempotencyStateOnDefiniteOutcome(storage);
+      setHasUncertainCheckout(false);
+      setUncertainMismatch(false);
+
+      // Save minimal non-PII tracking metadata to localStorage
+      const activeOrderData = buildActiveOrderStoragePayload({
         orderId: data.orderId,
         orderNumber: data.orderNumber,
-        customerName: String(f.get("name")),
-        customerPhone: String(f.get("phone")),
-        address: String(f.get("address")),
-        coordinates: { lat, lng },
         deliveryDistanceKm: Number(data.deliveryDistanceKm || 0),
-        totalAmount: total,
+        totalAmount: data.totalAmount || total,
         paymentType: payment,
         paymentStatus: "pending",
         deliveryStatus: "pending",
         updatedAt: new Date().toISOString(),
-      };
+      });
       localStorage.setItem("karika_active_order", JSON.stringify(activeOrderData));
       localStorage.removeItem("karika_cart");
       setCart({});
       setCheckout(false);
       setBusy(false);
-      setCreatedSuccessOrder(activeOrderData);
+      // Keep customerName & customerPhone strictly in ephemeral React state for the success modal
+      setCreatedSuccessOrder(
+        buildCheckoutSuccessDisplay(
+          activeOrderData,
+          String(f.get("name") || ""),
+          String(f.get("phone") || "")
+        )
+      );
       setCountdown(5);
 
       try {
@@ -273,6 +329,23 @@ export default function CatalogPage() {
       setBusy(false);
     }
   }
+
+  const closeCheckoutModal = () => {
+    if (busy) return;
+    if (typeof window !== "undefined") {
+      handleCheckoutModalClose(window.sessionStorage);
+    }
+    setCheckout(false);
+  };
+
+  const handleStartFreshAfterUncertain = () => {
+    if (typeof window !== "undefined") {
+      clearIdempotencyStateOnDefiniteOutcome(window.sessionStorage);
+    }
+    setHasUncertainCheckout(false);
+    setUncertainMismatch(false);
+    setError("");
+  };
 
   const dismissActiveOrder = () => {
     localStorage.removeItem("karika_active_order");
@@ -358,7 +431,7 @@ export default function CatalogPage() {
                   </span>
                 </div>
                 <p className="text-xs text-[#6a685e]">
-                  Pesanan a.n. <strong>{activeOrder.customerName || "Pembeli"}</strong> sedang dipantau langsung dari toko Dieng.
+                  Pesanan <strong>#{activeOrder.orderNumber}</strong> sedang dipantau langsung dari toko Dieng.
                 </p>
               </div>
 
@@ -476,7 +549,10 @@ export default function CatalogPage() {
         ) : (
           /* Product Cards Grid: Selalu 9 Kotak (3 Kolom x 3 Baris) di Mobile, Tablet & Desktop */
           <div className="mt-6 grid grid-cols-3 gap-2 sm:gap-4 lg:gap-6">
-            {paginatedProducts.map((p) => (
+            {paginatedProducts.map((p) => {
+              const stockQty = Math.max(0, Math.floor(Number(p.stock_qty ?? 0) || 0));
+
+              return (
               <article
                 key={p.id}
                 className="group overflow-hidden rounded-2xl sm:rounded-3xl border border-[#e9e7df] bg-white shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between"
@@ -489,12 +565,12 @@ export default function CatalogPage() {
                       fill
                       sizes="(max-width: 640px) 33vw, (max-width: 1024px) 33vw, 33vw"
                       unoptimized
-                      className="object-cover transition duration-500 group-hover:scale-105"
+                      className="object-contain transition duration-500 group-hover:scale-105"
                     />
                     <span className="hidden sm:inline-block absolute left-3 top-3 rounded-full bg-white/90 px-2.5 py-0.5 text-[10px] font-semibold text-slate-800 shadow-xs">
                       Foto referensi
                     </span>
-                    {p.is_available === false ? (
+                    {p.is_available === false || stockQty <= 0 ? (
                       <span className="absolute top-1.5 right-1.5 sm:top-3 sm:right-3 rounded-full bg-rose-600 px-1.5 sm:px-2.5 py-0.5 text-[8px] sm:text-[10px] font-black uppercase tracking-wider text-white shadow-xs">
                         Habis
                       </span>
@@ -527,8 +603,11 @@ export default function CatalogPage() {
                   </div>
                 </button>
 
-                {p.is_available === false ? (
-                  <div className="flex flex-col gap-1 border-t border-rose-100 p-1.5 sm:px-4 sm:py-3 bg-rose-50/70 text-center">
+                {p.is_available === false || stockQty <= 0 ? (
+                  <div className="flex flex-col gap-1 border-t border-rose-100 p-1.5 sm:px-4 sm:py-3 bg-rose-50/70">
+                    <span className="text-left text-[9px] sm:text-[11px] font-bold text-rose-700 tabular-nums">
+                      Stok: {stockQty}
+                    </span>
                     <span className="text-[9px] sm:text-[11px] font-bold text-rose-700 flex items-center justify-center gap-1">
                       <Flaticon name="cross-circle" className="text-[10px] sm:text-xs text-rose-600" />
                       <span>Stok Kosong</span>
@@ -536,6 +615,9 @@ export default function CatalogPage() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1 sm:gap-2.5 border-t border-[#efeee9] p-1.5 sm:px-4 sm:py-3 bg-[#faf9f5]">
+                    <span className="text-left text-[9px] sm:text-[11px] font-semibold text-emerald-800 tabular-nums">
+                      Stok: {stockQty}
+                    </span>
                     <span className="hidden sm:block text-[11px] font-bold text-[#75746d] text-center uppercase tracking-wider">
                       Tambah ke pesanan
                     </span>
@@ -552,8 +634,9 @@ export default function CatalogPage() {
                       </span>
                       <button
                         aria-label={`Tambah ${p.name}`}
+                        disabled={(cart[p.id] || 0) >= stockQty}
                         onClick={() => change(p.id, 1)}
-                        className="grid h-6 w-6 sm:h-8 sm:w-8 shrink-0 place-items-center rounded-full bg-[#E25C00] hover:bg-[#c84f00] transition shadow-xs text-white"
+                        className="grid h-6 w-6 sm:h-8 sm:w-8 shrink-0 place-items-center rounded-full bg-[#E25C00] hover:bg-[#c84f00] disabled:bg-slate-300 disabled:cursor-not-allowed transition shadow-xs text-white"
                       >
                         <Flaticon name="plus" className="text-[9px] sm:text-[10px]" />
                       </button>
@@ -561,7 +644,8 @@ export default function CatalogPage() {
                   </div>
                 )}
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -674,7 +758,7 @@ export default function CatalogPage() {
                   <p className="text-[11px] text-[#77766f]">Harga per paket</p>
                   <p className="text-2xl font-black text-[#24251f]">{rupiah(selected.price)}</p>
                 </div>
-                {selected.is_available === false ? (
+                {selected.is_available === false || Math.max(0, Math.floor(Number(selected.stock_qty ?? 0) || 0)) <= 0 ? (
                   <Button
                     disabled
                     className="rounded-xl bg-slate-200 text-slate-500 font-bold px-5 cursor-not-allowed"
@@ -683,13 +767,16 @@ export default function CatalogPage() {
                   </Button>
                 ) : (
                   <Button
+                    disabled={(cart[selected.id] || 0) >= Math.max(0, Math.floor(Number(selected.stock_qty ?? 0) || 0))}
                     onClick={() => {
                       change(selected.id, 1);
                       setSelected(null);
                     }}
-                    className="rounded-xl bg-[#292a23] hover:bg-black text-white font-bold px-5"
+                    className="rounded-xl bg-[#292a23] hover:bg-black disabled:bg-slate-300 disabled:text-slate-600 text-white font-bold px-5"
                   >
-                    + Tambah Keranjang
+                    {(cart[selected.id] || 0) >= Math.max(0, Math.floor(Number(selected.stock_qty ?? 0) || 0))
+                      ? "Stok Maksimal di Keranjang"
+                      : "+ Tambah Keranjang"}
                   </Button>
                 )}
               </div>
@@ -747,7 +834,7 @@ export default function CatalogPage() {
               </div>
               <div className="pt-2 border-t border-[#eae7dc] text-[11px] text-[#727168]">
                 <Flaticon name="info" className="text-xs mr-1 text-[#90802a]" />
-                Nomor WhatsApp <strong>{createdSuccessOrder.customerPhone}</strong> tersimpan otomatis. Jika reload atau tutup halaman, Anda dapat memantau status pesanan kapan saja dengan mengisi nomor ini di menu <strong>Pantau Pesanan</strong>.
+                Nomor WhatsApp <strong>{createdSuccessOrder.customerPhone}</strong> terdaftar pada pesanan ini. Jika reload atau tutup halaman, Anda dapat memantau status pesanan kapan saja dengan mengisi nomor ini atau nomor pesanan di menu <strong>Pantau Pesanan</strong>.
               </div>
             </div>
 
@@ -771,7 +858,7 @@ export default function CatalogPage() {
       {checkout && (
         <div
           className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-3 sm:p-5 backdrop-blur-xs"
-          onClick={() => !busy && setCheckout(false)}
+          onClick={closeCheckoutModal}
         >
           <section
             role="dialog"
@@ -781,7 +868,7 @@ export default function CatalogPage() {
             className="relative max-h-[94vh] w-full max-w-xl overflow-auto rounded-3xl bg-white p-5 sm:p-7 shadow-2xl"
           >
             <button
-              onClick={() => setCheckout(false)}
+              onClick={closeCheckoutModal}
               className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full hover:bg-[#f4f3ee]"
             >
               <Flaticon name="cross" className="text-xs" />
@@ -815,8 +902,9 @@ export default function CatalogPage() {
                       </button>
                       <span className="w-5 text-center text-sm font-bold">{cart[p.id]}</span>
                       <button
+                        disabled={(cart[p.id] || 0) >= Math.max(0, Math.floor(Number(p.stock_qty ?? 0) || 0))}
                         onClick={() => change(p.id, 1)}
-                        className="grid h-7 w-7 place-items-center rounded-full bg-[#E25C00] hover:bg-[#c84f00] text-white"
+                        className="grid h-7 w-7 place-items-center rounded-full bg-[#E25C00] hover:bg-[#c84f00] disabled:bg-slate-300 disabled:cursor-not-allowed text-white"
                       >
                         <Flaticon name="plus" className="text-[10px]" />
                       </button>
@@ -948,6 +1036,38 @@ export default function CatalogPage() {
                     <p className="rounded-xl bg-[#fff8d9] p-3 text-xs leading-5 text-[#6d5d16] font-medium border border-amber-200">
                       Tambahkan {5 - count} paket lagi untuk memenuhi batas minimal 5 paket. Anda bebas mencampur carica, mie ongklok, jamur, dsb.
                     </p>
+                  )}
+
+                  {hasUncertainCheckout && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                      <p className="font-bold">
+                        {uncertainMismatch
+                          ? "Perubahan data terdeteksi setelah percobaan checkout yang belum pasti."
+                          : "Percobaan checkout sebelumnya belum mendapat kepastian dari server."}
+                      </p>
+                      <p className="leading-relaxed">
+                        {uncertainMismatch
+                          ? "Untuk mencegah pesanan ganda, periksa status pesanan Anda di halaman Lacak Pesanan atau kembalikan data semula sebelum mengirim ulang."
+                          : "Klik Pesan Sekarang dengan data yang sama untuk memulihkan pesanan tanpa membuat duplikat."}
+                      </p>
+                      <div className="flex flex-wrap gap-2 pt-0.5">
+                        <Link
+                          href="/orders"
+                          className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 font-bold text-amber-900 hover:bg-amber-100 transition"
+                        >
+                          Cek Lacak Pesanan
+                        </Link>
+                        {uncertainMismatch && (
+                          <button
+                            type="button"
+                            onClick={handleStartFreshAfterUncertain}
+                            className="rounded-lg bg-amber-700 px-2.5 py-1 font-bold text-white hover:bg-amber-800 transition cursor-pointer"
+                          >
+                            Saya Sudah Cek — Mulai Checkout Baru
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
 
                   {error && (

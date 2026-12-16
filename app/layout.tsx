@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import "@flaticon/flaticon-uicons/css/all/all.css";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -43,11 +44,6 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="id">
-      <head>
-        <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/2.6.0/uicons-regular-rounded/css/uicons-regular-rounded.css" />
-        <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/2.6.0/uicons-bold-rounded/css/uicons-bold-rounded.css" />
-        <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/2.6.0/uicons-solid-rounded/css/uicons-solid-rounded.css" />
-      </head>
       <body className={`${plusJakarta.variable} ${jetbrainsMono.variable} font-sans min-h-screen bg-[#F7F5F0] text-[#1C1917] antialiased selection:bg-[#D97706] selection:text-white`}>
         {children}
       </body>

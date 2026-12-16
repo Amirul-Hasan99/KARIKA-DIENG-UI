@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getMenuStockMap, setMenuItemAvailability } from "@/lib/order-store";
 import { getAllKarikaProducts, updateKarikaProduct } from "@/lib/karika-products";
+import { verifyAdminSessionFromRequest } from "@/lib/auth";
+import { parseJsonBodyWithLimit } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -15,10 +17,18 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { menuId, isAvailable } = body;
+    const isAuthorized = await verifyAdminSessionFromRequest(req);
+    if (!isAuthorized) {
+      return NextResponse.json({ error: "Autentikasi admin diperlukan." }, { status: 401 });
+    }
 
-    if (!menuId || typeof isAvailable !== "boolean") {
+    const parsed = await parseJsonBodyWithLimit<{ menuId?: unknown; isAvailable?: unknown }>(req, 4096);
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+    }
+    const { menuId, isAvailable } = parsed.data;
+
+    if (typeof menuId !== "string" || !menuId.trim() || typeof isAvailable !== "boolean") {
       return NextResponse.json(
         { error: "menuId and isAvailable (boolean) are required." },
         { status: 400 }

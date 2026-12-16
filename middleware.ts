@@ -5,9 +5,9 @@ export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const isLoginPage = path === "/admin/login";
   const isLoginApi = path === "/api/admin/login" || path === "/api/admin/logout";
-  const isPublicApi =
-    path === "/api/orders/checkout" ||
-    path === "/api/orders/upload-payment-proof";
+  const isOrderVerifyApi =
+    /^\/api\/orders\/[a-zA-Z0-9_-]+\/verify$/.test(path) &&
+    request.method === "POST";
 
   // Strictly exclude sensitive endpoints from public order regex matching
   const isExcludedFromPublicOrder =
@@ -17,6 +17,18 @@ export async function middleware(request: NextRequest) {
     path === "/api/orders/confirm-cash" ||
     path === "/api/orders/cancel" ||
     path === "/api/orders/upload-payment-proof";
+
+  const isOrderMutationApi =
+    !isExcludedFromPublicOrder &&
+    /^\/api\/orders\/[a-zA-Z0-9_-]+$/.test(path) &&
+    (request.method === "PATCH" || request.method === "DELETE");
+
+  const isPublicApi =
+    path === "/api/orders/checkout" ||
+    path === "/api/orders/upload-payment-proof" ||
+    path === "/api/orders/cancel" ||
+    isOrderVerifyApi ||
+    isOrderMutationApi;
 
   // Only single order lookup (e.g. /api/orders/ORD-xxx or /api/orders/GC-xxx) is readable by public customer
   const isIndividualOrderLookup =
@@ -37,25 +49,10 @@ export async function middleware(request: NextRequest) {
   const sessionToken = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
   const isSessionValid = await isAdminSessionValid(sessionToken);
 
-  // Non-admin public pages (/, /catalog, /orders): always clear any active admin session cookie
-  // ONLY on real navigation (never on Next.js background <Link> prefetch requests!)
-  const isPrefetch =
-    request.headers.get("next-router-prefetch") === "1" ||
-    request.headers.get("purpose") === "prefetch" ||
-    (request.headers.get("sec-purpose") || "").includes("prefetch");
+  // Non-admin public pages (/, /catalog, /orders): keep admin cookie intact so admins can inspect storefront without losing session
   const isNonAdminPublicPage = !path.startsWith("/admin") && !path.startsWith("/api/");
   if (isNonAdminPublicPage) {
     const response = NextResponse.next();
-    if (!isPrefetch && request.cookies.has(ADMIN_COOKIE_NAME)) {
-      response.cookies.set(ADMIN_COOKIE_NAME, "", {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "strict",
-        path: "/",
-        maxAge: 0,
-        expires: new Date(0),
-      });
-    }
     addSecurityHeaders(response);
     return response;
   }

@@ -38,12 +38,10 @@ yarn-error.log*
 scratch/
 public/uploads/*
 !public/uploads/.gitkeep
+/data/settings.local.json
+/image.png
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-
-.vercel
-scratch/
-public/uploads/*
 !public/uploads/.gitkeep

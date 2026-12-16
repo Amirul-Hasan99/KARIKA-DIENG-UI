@@ -65,9 +65,9 @@ function OrdersContent() {
       if (raw) {
         const parsed = JSON.parse(raw);
         setSavedOrder(parsed);
-        // Pre-fill phone query if available and not yet set
-        if (!phoneQuery && parsed.customerPhone) {
-          setPhoneQuery(parsed.customerPhone);
+        // Pre-fill order number query if available and not yet set (avoid storing phone PII in localStorage)
+        if (!phoneQuery && parsed.orderNumber) {
+          setPhoneQuery(parsed.orderNumber);
         }
       }
     } catch {}

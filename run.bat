@@ -1,6 +1,7 @@
 @echo off
+cd /d "%~dp0"
 title Dioleh - oleh Dieng - Pusat Oleh-Oleh Khas Dieng Launcher
-color 0A
+color 33
 
 echo ====================================================================
 echo             DIOLEH - OLEH DIENG - PUSAT OLEH-OLEH KHAS DIENG
@@ -42,16 +43,29 @@ if not exist "node_modules\next\" (
     echo.
 )
 
-:: 4. Bersihkan cache .next usang bila ada sisa build produksi
+:: 4. Bersihkan cache .next usang / webpack cache yang memicu error memori di Node 24
 if exist ".next\BUILD_ID" (
     echo [INFO] Menghapus cache produksi .next agar server dev berjalan optimal...
-    rd /s /q .next 2>nul
+    rmdir /s /q .next 2>nul
+)
+if exist ".next\cache\webpack" (
+    echo [INFO] Membersihkan cache webpack...
+    rmdir /s /q ".next\cache\webpack" 2>nul
 )
 
-:: Bebaskan port 3000 jika ada sisa proses Node yang masih menggantung
-for /f "tokens=5" %%a in ('netstat -a -n -o ^| findstr :3000 ^| findstr LISTENING') do (
-    taskkill /f /pid %%a >nul 2>nul
+:: Hindari menghentikan proses lain secara paksa jika port 3000 sedang digunakan
+set "PORT_3000_PID="
+for /f "tokens=5" %%a in ('netstat -a -n -o ^| findstr :3000 ^| findstr LISTENING') do set "PORT_3000_PID=%%a"
+if defined PORT_3000_PID (
+    color 0C
+    echo [ERROR] Port 3000 sedang digunakan oleh proses PID %PORT_3000_PID%.
+    echo Hentikan proses tersebut secara manual atau ubah port di package.json.
+    pause
+    exit /b 1
 )
+
+:: Atur batas memori Node.js agar terhindar dari ERR_MEMORY_ALLOCATION_FAILED
+set "NODE_OPTIONS=--max-old-space-size=4096"
 
 :: 5. Tampilkan Navigasi URL
 echo ====================================================================
@@ -62,15 +76,16 @@ echo    - Pantau Pesanan      : http://localhost:3000/orders
 echo    - Admin Dashboard     : http://localhost:3000/admin
 echo ====================================================================
 echo.
-echo Membuka browser secara otomatis dalam 2 detik...
+echo Membuka browser secara otomatis setelah server siap...
 
-:: Buka browser secara otomatis di latar belakang
-start /b cmd /c "timeout /t 2 /nobreak >nul & start http://localhost:3000"
+:: Buka browser secara otomatis di latar belakang (tunggu 5 detik agar server siap)
+start /b cmd /c "timeout /t 5 /nobreak >nul & start http://localhost:3000"
 
-:: 6. Jalankan server Next.js
-echo Menjalankan 'npm run dev'...
+:: 6. Jalankan server Next.js dengan Webpack Standard (lebih stabil di Windows & menghindari syntax error Node 24)
+echo Menjalankan Next.js Dev Server (Standard Webpack) di port 3000...
 echo Tekan Ctrl + C untuk menghentikan server kapan saja.
 echo.
+
 call npm run dev
 
 pause

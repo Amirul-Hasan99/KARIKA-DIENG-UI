@@ -1,78 +1,77 @@
 @echo off
+setlocal
+cd /d "%~dp0"
 title Push Karika Dieng ke GitHub
 color 0B
+
+set "EXPECTED_REMOTE=https://github.com/Amirul-Hasan99/KARIKA-DIENG-UI"
 
 echo ====================================================================
 echo             PUSH KARIKA DIENG KE GITHUB REPOSITORY
 echo ====================================================================
-echo Target Repo: https://github.com/Amirul-Hasan99/KARIKA-DIENG-UI
-echo Branch     : main
+echo Target Repo: %EXPECTED_REMOTE%
 echo.
 
-:: 1. Cek instalasi Git
 where git >nul 2>nul
-if %errorlevel% neq 0 (
-    color 0C
-    echo [ERROR] Git tidak ditemukan di komputer Anda!
-    echo Silakan instal Git terlebih dahulu di https://git-scm.com/
-    pause
-    exit /b 1
+if errorlevel 1 (
+    echo [ERROR] Git tidak ditemukan.
+    goto :failed
 )
 
-:: 2. Pastikan branch saat ini adalah main
-git branch -M main
+for /f "delims=" %%B in ('git branch --show-current') do set "CURRENT_BRANCH=%%B"
+if /i not "%CURRENT_BRANCH%"=="main" (
+    echo [ERROR] Branch aktif adalah "%CURRENT_BRANCH%", bukan main. Push dibatalkan.
+    goto :failed
+)
 
-:: 3. Set remote origin ke repositori KARIKA-DIENG
-git remote remove origin >nul 2>nul
-git remote add origin https://github.com/Amirul-Hasan99/KARIKA-DIENG-UI
+for /f "delims=" %%R in ('git remote get-url origin 2^>nul') do set "CURRENT_REMOTE=%%R"
+if /i not "%CURRENT_REMOTE%"=="%EXPECTED_REMOTE%" if /i not "%CURRENT_REMOTE%"=="%EXPECTED_REMOTE%.git" (
+    echo [ERROR] Remote origin tidak sesuai target. Tidak ada perubahan remote yang dilakukan.
+    echo Remote saat ini: %CURRENT_REMOTE%
+    goto :failed
+)
 
-:: 4. Input pesan commit (opsional, default: timestamp)
+echo Perubahan lokal saat ini:
+git status --short
+echo.
+set "CONFIRM="
+set /p "CONFIRM=Periksa daftar di atas. Ketik PUSH untuk staging, commit, dan push: "
+if /i not "%CONFIRM%"=="PUSH" (
+    echo Push dibatalkan. Tidak ada file yang di-stage.
+    goto :end
+)
+
+git add -A
+if errorlevel 1 goto :failed
+git diff --cached --check
+if errorlevel 1 (
+    echo [ERROR] Pemeriksaan whitespace gagal. Push dibatalkan.
+    goto :failed
+)
+
+echo.
+echo File yang akan di-commit:
+git diff --cached --stat
+echo.
 set "COMMIT_MSG="
-set /p "COMMIT_MSG=Masukkan pesan commit (tekan Enter untuk default): "
-if "%COMMIT_MSG%"=="" (
-    set "COMMIT_MSG=Update Karika Dieng Web & QRIS System - %date% %time%"
-)
+set /p "COMMIT_MSG=Pesan commit (Enter memakai pesan default): "
+if "%COMMIT_MSG%"=="" set "COMMIT_MSG=Prepare Karika Dieng for production"
 
-:: 5. Git Add & Commit
-echo.
-echo [1/3] Menambahkan file yang diubah (git add .)...
-git add .
-
-echo [2/3] Membuat commit ("%COMMIT_MSG%")...
 git commit -m "%COMMIT_MSG%"
-if %errorlevel% neq 0 (
-    echo [INFO] Tidak ada perubahan baru yang perlu di-commit.
-)
+if errorlevel 1 goto :failed
 
-:: 6. Push ke GitHub
-echo [3/3] Melakukan push ke origin main...
 git push -u origin main
+if errorlevel 1 goto :failed
 
-if %errorlevel% equ 0 goto :push_success
-goto :push_failed
-
-:push_success
-color 0A
 echo.
-echo ====================================================================
-echo [SUKSES] Berhasil melakukan push ke https://github.com/Amirul-Hasan99/KARIKA-DIENG-UI
-echo ====================================================================
-goto :push_end
+echo [SUKSES] Push selesai. Vercel dapat memulai deployment otomatis.
+goto :end
 
-:push_failed
-color 0C
+:failed
 echo.
-echo ====================================================================
-echo [PERINGATAN] Gagal melakukan push otomatis ke GitHub.
-echo.
-echo Penyebab umum:
-echo 1. Koneksi internet / hotspot sedang terputus atau timeout ke github.com
-echo 2. Jika remote repo memiliki commit yang belum di-pull, jalankan:
-echo    git pull origin main --rebase
-echo 3. Pastikan izin akses / Personal Access Token GitHub sudah sesuai.
-echo ====================================================================
-goto :push_end
+echo [GAGAL] Push tidak selesai. Periksa pesan Git di atas; tidak ada force push yang dilakukan.
 
-:push_end
+:end
 echo.
 pause
+endlocal

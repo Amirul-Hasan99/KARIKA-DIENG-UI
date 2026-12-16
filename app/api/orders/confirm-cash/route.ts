@@ -1,44 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getOrderById, updateOrderPayment } from "@/lib/order-store";
+import { CheckoutConflictError, getOrderById, updateOrderPayment } from "@/lib/order-store";
 import { notifyPaymentOnWhatsApp } from "@/lib/whatsapp";
+import { verifyAdminSessionFromRequest } from "@/lib/auth";
+import { parseJsonBodyWithLimit } from "@/lib/validation";
+import { toAdminOrderDetail } from "@/lib/order-auth";
+
+const ALLOWED_SETTLEMENT_TYPES = ["qris", "cod", "cash"] as const;
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { orderId, paymentType } = body;
-
-    if (!orderId) {
-      return NextResponse.json(
-        { error: "orderId is required" },
-        { status: 400 }
-      );
+    const isAuthorized = await verifyAdminSessionFromRequest(req);
+    if (!isAuthorized) {
+      return NextResponse.json({ error: "Autentikasi admin diperlukan." }, { status: 401 });
     }
 
-    const existing = await getOrderById(orderId);
+    const parsed = await parseJsonBodyWithLimit<{ orderId?: unknown; paymentType?: unknown }>(
+      req,
+      4096
+    );
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+    }
+
+    const { orderId, paymentType } = parsed.data;
+    if (typeof orderId !== "string" || !orderId.trim()) {
+      return NextResponse.json({ error: "orderId is required" }, { status: 400 });
+    }
+
+    if (
+      paymentType !== undefined &&
+      (typeof paymentType !== "string" ||
+        !ALLOWED_SETTLEMENT_TYPES.includes(paymentType as (typeof ALLOWED_SETTLEMENT_TYPES)[number]))
+    ) {
+      return NextResponse.json({ error: "Metode pembayaran tidak valid." }, { status: 400 });
+    }
+
+    const existing = await getOrderById(orderId.trim());
     if (!existing) {
-      return NextResponse.json(
-        { error: "Order not found" },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
 
-    // Preserve original payment_type (qris vs cod/cash) unless explicitly overridden
-    const resolvedType = paymentType || existing.payment_type || "cod";
+    const resolvedType = (typeof paymentType === "string" ? paymentType : undefined) || existing.payment_type || "cod";
     const txPrefix = resolvedType === "qris" ? "qris_manual" : "cash";
+
     const updated = await updateOrderPayment(
-      orderId,
+      existing.id,
       "settlement",
       resolvedType,
       `${txPrefix}_${Date.now()}`
     );
-    if (updated) await notifyPaymentOnWhatsApp(updated);
 
     if (!updated) {
-      return NextResponse.json(
-        { error: "Order not found or update failed" },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: "Order not found or update failed" }, { status: 404 });
     }
+
+    await notifyPaymentOnWhatsApp(updated);
 
     return NextResponse.json({
       success: true,
@@ -46,11 +62,14 @@ export async function POST(req: NextRequest) {
         resolvedType === "qris"
           ? "Pembayaran QRIS berhasil dikonfirmasi lunas!"
           : "Pembayaran tunai (COD) berhasil dikonfirmasi lunas!",
-      order: updated,
+      order: toAdminOrderDetail(updated),
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    if (error instanceof CheckoutConflictError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     return NextResponse.json(
-      { error: error?.message || "Internal server error" },
+      { error: error instanceof Error ? error.message : "Internal server error" },
       { status: 500 }
     );
   }

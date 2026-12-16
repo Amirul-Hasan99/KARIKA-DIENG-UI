@@ -21,6 +21,7 @@ export default function AdminDashboardPage() {
     soundEnabled,
     setSoundEnabled,
     updateOrderStatus,
+    refreshOrders,
     playChime,
   } = useKitchenOrders();
 
@@ -109,6 +110,22 @@ export default function AdminDashboardPage() {
   const [updatingProductId, setUpdatingProductId] = useState<string | null>(null);
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [editPriceVal, setEditPriceVal] = useState<number>(0);
+
+  // Order Edit modal state (Admin)
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [editOrderForm, setEditOrderForm] = useState<{
+    customer_name: string;
+    customer_phone: string;
+    delivery_address: string;
+    items: Array<{ productId: string; name: string; price: number; qty: number }>;
+  }>({
+    customer_name: "",
+    customer_phone: "",
+    delivery_address: "",
+    items: [],
+  });
+  const [isSavingOrderEdit, setIsSavingOrderEdit] = useState(false);
+  const [editOrderError, setEditOrderError] = useState("");
 
   // Reset pagination when category filter or search query changes
   useEffect(() => {
@@ -267,17 +284,25 @@ export default function AdminDashboardPage() {
     );
 
     try {
-      await fetch("/api/products", {
+      const res = await fetch("/api/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: productId, is_available: newStatus }),
       });
-    } catch (e) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memperbarui status stok produk.");
+      }
+      if (data.product) {
+        setProducts((prev) => prev.map((p) => (p.id === productId ? data.product : p)));
+      }
+    } catch (e: unknown) {
       console.error("Error toggling product stock:", e);
       // Rollback if error
       setProducts((prev) =>
         prev.map((p) => (p.id === productId ? { ...p, is_available: currentAvailable } : p))
       );
+      alert(e instanceof Error ? e.message : "Gagal memperbarui status stok produk.");
     } finally {
       setUpdatingProductId(null);
     }
@@ -285,6 +310,7 @@ export default function AdminDashboardPage() {
 
   const handleSavePrice = async (productId: string) => {
     if (editPriceVal <= 0) return;
+    const prevPrice = products.find((p) => p.id === productId)?.price;
     setUpdatingProductId(productId);
 
     setProducts((prev) =>
@@ -292,14 +318,24 @@ export default function AdminDashboardPage() {
     );
 
     try {
-      await fetch("/api/products", {
+      const res = await fetch("/api/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: productId, price: editPriceVal }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memperbarui harga produk.");
+      }
       setEditingPriceId(null);
-    } catch (e) {
+    } catch (e: unknown) {
       console.error("Error updating price:", e);
+      if (prevPrice !== undefined) {
+        setProducts((prev) =>
+          prev.map((p) => (p.id === productId ? { ...p, price: prevPrice } : p))
+        );
+      }
+      alert(e instanceof Error ? e.message : "Gagal memperbarui harga produk.");
     } finally {
       setUpdatingProductId(null);
     }
@@ -315,27 +351,32 @@ export default function AdminDashboardPage() {
   }, [orders]);
 
   // Confirm payment (Cash/COD or QRIS manual verification)
-  const handleConfirmCash = async (orderId: string, paymentType?: string) => {
+  const handleConfirmCash = async (orderId: string, paymentType?: string): Promise<boolean> => {
     try {
       const res = await fetch("/api/orders/confirm-cash", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderId, paymentType }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.order) {
-          setSelectedOrderForProof((prev) =>
-            prev && prev.id === orderId ? data.order : prev
-          );
-          setSelectedOrderDetail((prev) =>
-            prev && prev.id === orderId ? data.order : prev
-          );
-        }
-        if (soundEnabled) playChime();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal mengonfirmasi pembayaran.");
       }
-    } catch (e) {
+      if (data.order) {
+        setSelectedOrderForProof((prev) =>
+          prev && prev.id === orderId ? data.order : prev
+        );
+        setSelectedOrderDetail((prev) =>
+          prev && prev.id === orderId ? data.order : prev
+        );
+      }
+      if (soundEnabled) playChime();
+      await refreshOrders();
+      return true;
+    } catch (e: unknown) {
       console.error("Confirm payment error:", e);
+      alert(e instanceof Error ? e.message : "Gagal mengonfirmasi pembayaran.");
+      return false;
     }
   };
 
@@ -343,13 +384,19 @@ export default function AdminDashboardPage() {
   const handleCancelOrder = async (orderId: string) => {
     if (!confirm("Apakah Anda yakin ingin membatalkan pesanan ini?")) return;
     try {
-      await fetch("/api/orders/cancel", {
+      const res = await fetch("/api/orders/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderId, reason: "Dibatalkan kasir" }),
       });
-    } catch (e) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal membatalkan pesanan.");
+      }
+      await refreshOrders();
+    } catch (e: unknown) {
       console.error("Cancel order error:", e);
+      alert(e instanceof Error ? e.message : "Gagal membatalkan pesanan.");
     }
   };
 
@@ -456,6 +503,7 @@ Mohon kurir segera ambil paket di sentra D OLEH - OLEH dan meluncur ke lokasi pe
 
       if (res.ok) {
         if (soundEnabled) playChime();
+        await refreshOrders();
         if (selectedOrderDetail && selectedOrderDetail.id === orderId) {
           setSelectedOrderDetail((prev) =>
             prev
@@ -675,11 +723,77 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
   const handleRestoreOrder = async (orderId: string) => {
     if (!confirm("Pulihkan pesanan ini kembali ke antrean aktif?")) return;
     try {
-      await updateOrderStatus(orderId, "received");
+      const res = await fetch("/api/admin/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: orderId, action: "restore" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memulihkan pesanan.");
+      }
+      await refreshOrders();
       alert("Pesanan berhasil dipulihkan ke antrean pesanan baru.");
-    } catch (e) {
+    } catch (e: unknown) {
       console.error("Restore order error:", e);
-      alert("Gagal memulihkan pesanan.");
+      alert(e instanceof Error ? e.message : "Gagal memulihkan pesanan.");
+    }
+  };
+
+  const handleOpenEditOrder = async (order: Order) => {
+    setEditOrderError("");
+    setEditingOrder(order);
+    setEditOrderForm({
+      customer_name: order.customer_name || "",
+      customer_phone: order.customer_phone || "",
+      delivery_address: order.delivery_address || "",
+      items: (order.items || []).map((it) => ({
+        productId: it.menu_id,
+        name: it.name,
+        price: Number(it.price || 0),
+        qty: Number(it.qty || 1),
+      })),
+    });
+    if (products.length === INITIAL_KARIKA_PRODUCTS.length) {
+      await loadCatalogStock();
+    }
+  };
+
+  const handleSubmitOrderEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder) return;
+    const activeItems = editOrderForm.items.filter((i) => i.qty > 0);
+    if (activeItems.length === 0) {
+      setEditOrderError("Minimal 1 produk harus ada dalam pesanan.");
+      return;
+    }
+    setIsSavingOrderEdit(true);
+    setEditOrderError("");
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(editingOrder.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_name: editOrderForm.customer_name,
+          customer_phone: editOrderForm.customer_phone,
+          delivery_address: editOrderForm.delivery_address,
+          items: activeItems.map((i) => ({ productId: i.productId, qty: i.qty })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memperbarui pesanan.");
+      }
+      if (data.order && selectedOrderDetail?.id === editingOrder.id) {
+        setSelectedOrderDetail(data.order);
+      }
+      setEditingOrder(null);
+      await Promise.all([loadCatalogStock(), refreshOrders()]);
+      alert("Data & item pesanan berhasil diperbarui.");
+    } catch (err: unknown) {
+      setEditOrderError(err instanceof Error ? err.message : "Gagal memperbarui pesanan.");
+    } finally {
+      setIsSavingOrderEdit(false);
     }
   };
 
@@ -703,8 +817,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
       }
 
       // Refresh data
-      // Polling hook akan otomatis update data
-      // Tutup modal jika sedang terbuka
+      await refreshOrders();
       setSelectedOrderDetail(null);
       alert("Pesanan berhasil dihapus secara permanen.");
     } catch (error) {
@@ -742,7 +855,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
       group: prod.group,
       pack: prod.pack,
       price: prod.price,
-      stock_qty: prod.stock_qty || 50,
+      stock_qty: prod.stock_qty ?? 50,
       description: prod.description,
       image: prod.image,
       is_available: prod.is_available !== false,
@@ -750,7 +863,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
     setIsAddProductOpen(true);
   };
 
-  const handleProductFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleProductFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -770,6 +883,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
     setSelectedProductFile(file);
     setProductFilePreview(URL.createObjectURL(file));
+    setProductUploadError("");
   };
 
   const handleSubmitProductForm = async (e: React.FormEvent) => {
@@ -1037,7 +1151,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
   }, [filteredTransactions]);
 
   const totalOmzet = useMemo(() => {
-    return settledOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
+    return settledOrders.reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
   }, [settledOrders]);
 
   const counts = useMemo(() => {
@@ -1097,6 +1211,19 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
         return { next: "ready", label: "2. Kemas Selesai (Siap Antar)", color: "bg-emerald-600 hover:bg-emerald-700 text-white" };
       case "ready":
         return { next: "completed", label: "3. Selesaikan Pengiriman", color: "bg-slate-800 hover:bg-slate-900 text-white" };
+      default:
+        return null;
+    }
+  };
+
+  const getPreviousAction = (current: OrderStatus): { prev: OrderStatus; label: string } | null => {
+    switch (current) {
+      case "cooking":
+        return { prev: "received", label: "Kembali ke Baru Masuk" };
+      case "ready":
+        return { prev: "cooking", label: "Kembali ke Kemas" };
+      case "completed":
+        return { prev: "ready", label: "Kembali ke Siap Antar" };
       default:
         return null;
     }
@@ -1665,7 +1792,13 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                 </div>
                 <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
                   <div className="text-slate-500 text-xs font-bold uppercase">Produk Terjual</div>
-                  <div className="text-xl font-extrabold text-slate-900 mt-1">{filteredTransactions.reduce((acc, o) => acc + (o.items?.length || 0), 0)}</div>
+                  <div className="text-xl font-extrabold text-slate-900 mt-1">
+                    {settledOrders.reduce(
+                      (acc, o) =>
+                        acc + (o.items || []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
+                      0
+                    )}
+                  </div>
                 </div>
              </div>
 
@@ -1731,6 +1864,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                 >
                   {kdsOrders.map((order) => {
                     const nextAction = getNextAction(order.order_status);
+                    const prevAction = getPreviousAction(order.order_status);
                     const elapsedMinutes = getElapsedMinutes(order.created_at);
 
                     return (
@@ -1970,11 +2104,11 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                                         Ditugaskan: <strong className="text-slate-900">{activeCourier.name}</strong>
                                       </span>
                                       <a
-                                        href={`https://wa.me/${activeCourier.phone.replace(/\D/g, "").replace(/^0/, "62")}`}
+                                        href={getAssignCourierWhatsAppUrl(order, activeCourier)}
                                         target="_blank"
                                         rel="noreferrer"
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white px-2.5 py-1 text-[11px] font-semibold transition shadow-2xs shrink-0"
-                                        title="Chat Kurir via WhatsApp"
+                                        title="Kirim tugas & detail pesanan ke WhatsApp Kurir"
                                       >
                                         <Flaticon name="whatsapp" variant="brands" className="text-xs" />
                                         <span>Chat Kurir</span>
@@ -2078,6 +2212,18 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                               >
                                 <Flaticon name="cross" className="text-xs" />
                               </button>
+
+                              {prevAction && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateOrderStatus(order.id, prevAction.prev)}
+                                  className="flex items-center justify-center gap-1 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 py-2 text-xs font-bold text-amber-900 transition"
+                                  title={prevAction.label}
+                                >
+                                  <Flaticon name="arrow-left" className="text-[11px]" />
+                                  <span>Undo</span>
+                                </button>
+                              )}
 
                               {nextAction && (
                                 <button
@@ -2483,7 +2629,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                     </button>
                     <div className="flex items-center gap-1">
                       {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-                         let pageNum = currentPage <= 3 ? i + 1 : (currentPage >= totalPages - 2 ? totalPages - 4 + i : currentPage - 2 + i);
+                         const pageNum = currentPage <= 3 ? i + 1 : (currentPage >= totalPages - 2 ? totalPages - 4 + i : currentPage - 2 + i);
                          if (pageNum <= 0) return null;
                          if (pageNum > totalPages) return null;
                          return (
@@ -2690,6 +2836,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                       {paginatedAdminProducts.map((product) => {
                         const isAvailable = product.is_available !== false;
+                        const stockQty = Math.max(0, Math.floor(Number(product.stock_qty ?? 0) || 0));
                         const isUpdating = updatingProductId === product.id;
                         const isEditingPrice = editingPriceId === product.id;
 
@@ -2708,7 +2855,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                                 <img
                                   src={product.image}
                                   alt={product.name}
-                                  className="h-full w-full object-cover transition duration-300 hover:scale-105"
+                                  className="h-full w-full object-contain transition duration-300 hover:scale-105"
                                 />
                                 <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                                   <span className="rounded-full bg-[#292a23]/90 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
@@ -2797,6 +2944,9 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
                             {/* Card Action Footer */}
                             <div className="p-4 sm:p-5 pt-0 space-y-2">
+                              <p className={`text-left text-xs font-semibold tabular-nums ${stockQty === 0 || !isAvailable ? "text-rose-700" : "text-emerald-800"}`}>
+                                Stok: {stockQty} {product.pack}
+                              </p>
                               <div className="grid grid-cols-2 gap-2">
                                 <button
                                   type="button"
@@ -3090,6 +3240,9 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                         <p className="text-[10px] text-slate-500">
                           Format didukung: JPG, PNG, WebP (Maksimal 5MB).
                         </p>
+                      <p className="text-[10px] text-slate-500">
+                        Background diproses di browser. Model sekitar 115 MB diunduh saat pertama kali; foto tidak dikirim ke layanan eksternal.
+                      </p>
                       </div>
                     </div>
                   </div>
@@ -3399,77 +3552,6 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                   </div>
                 </div>
 
-                {/* Penugasan Kurir Terintegrasi & 3 Status Pengantaran di Modal Detail */}
-                {(() => {
-                  const activeCourierList = couriers.length > 0 ? couriers : DEFAULT_COURIERS;
-                  const currentSelectedCourierId =
-                    selectedOrderDetail.courier_id ||
-                    selectedCouriers[selectedOrderDetail.id] ||
-                    activeCourierList[0]?.id ||
-                    "k1";
-                  const activeCourier =
-                    activeCourierList.find((c) => c.id === currentSelectedCourierId) ||
-                    activeCourierList[0];
-
-                  const currentDelivery =
-                    selectedOrderDetail.delivery_status === "delivered" ||
-                    selectedOrderDetail.order_status === "completed"
-                      ? "delivered"
-                      : selectedOrderDetail.delivery_status === "picked_up" ||
-                        selectedOrderDetail.order_status === "ready"
-                      ? "picked_up"
-                      : "pending";
-
-                  return (
-                    <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-sky-950 text-xs flex items-center gap-1.5">
-                          <span>🛵</span>
-                          <span>Penugasan Kurir Pengantar (WhatsApp):</span>
-                        </span>
-                        <span className="text-[10px] font-extrabold text-sky-700 bg-white border border-sky-200 px-2.5 py-0.5 rounded-full">
-                          {activeCourierList.length} Kurir Siap
-                        </span>
-                      </div>
-
-                      {/* Dropdown Kurir + Tombol Tugas WhatsApp */}
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                        <select
-                          value={currentSelectedCourierId}
-                          onChange={(e) => {
-                            const newCourierId = e.target.value;
-                            setSelectedCouriers({
-                              ...selectedCouriers,
-                              [selectedOrderDetail.id]: newCourierId,
-                            });
-                            handleAssignCourier(selectedOrderDetail.id, newCourierId);
-                          }}
-                          className="w-full text-xs font-semibold bg-white border border-sky-300 rounded-xl p-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-sky-500 shadow-2xs"
-                        >
-                          {activeCourierList.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} ({c.phone})
-                            </option>
-                          ))}
-                        </select>
-
-                        {activeCourier && (
-                          <a
-                            href={getAssignCourierWhatsAppUrl(selectedOrderDetail, activeCourier)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="bg-sky-600 hover:bg-sky-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs inline-flex items-center justify-center gap-1.5 transition shadow-xs shrink-0"
-                            title="Kirim rute Maps dan detail belanjaan ke WhatsApp Kurir"
-                          >
-                            <Flaticon name="whatsapp" variant="brands" className="text-xs" />
-                            <span>Kirim Tugas ke Kurir</span>
-                          </a>
-                        )}
-                      </div>
-
-                    </div>
-                  );
-                })()}
               </div>
 
               {/* Modal Action Footer */}
@@ -3499,14 +3581,33 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {selectedOrderDetail.payment_status !== "settlement" && (
+                  {selectedOrderDetail.payment_status !== "failed" &&
+                    selectedOrderDetail.delivery_status !== "delivered" && (
+                      <button
+                        onClick={() => handleOpenEditOrder(selectedOrderDetail)}
+                        className="bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 font-bold px-3 py-2 rounded-xl text-xs inline-flex items-center gap-1.5 transition shadow-2xs"
+                        title="Edit Data Pemesan & Item Pesanan"
+                      >
+                        <Flaticon name="edit" className="text-xs" />
+                        <span>Edit Pesanan</span>
+                      </button>
+                    )}
+
+                  {selectedOrderDetail.payment_status !== "settlement" &&
+                    selectedOrderDetail.payment_status !== "failed" && (
                     <button
                       onClick={async () => {
-                        await handleConfirmCash(selectedOrderDetail.id);
-                        setSelectedOrderDetail({
-                          ...selectedOrderDetail,
-                          payment_status: "settlement",
-                        });
+                        const payType =
+                          selectedOrderDetail.payment_type === "cod" || selectedOrderDetail.payment_type === "cash"
+                            ? "cod"
+                            : "qris";
+                        const ok = await handleConfirmCash(selectedOrderDetail.id, payType);
+                        if (ok) {
+                          setSelectedOrderDetail({
+                            ...selectedOrderDetail,
+                            payment_status: "settlement",
+                          });
+                        }
                       }}
                       className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs inline-flex items-center gap-1.5 transition shadow-xs"
                     >
@@ -3532,6 +3633,197 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* POP UP MODAL EDIT PESANAN ADMIN */}
+        {editingOrder && (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto"
+            onClick={() => !isSavingOrderEdit && setEditingOrder(null)}
+          >
+            <div
+              className="relative w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 p-4 sm:p-5 bg-slate-50">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">
+                    Edit Pesanan #{editingOrder.order_number}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Stok produk akan otomatis disesuaikan saat perubahan disimpan.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !isSavingOrderEdit && setEditingOrder(null)}
+                  className="rounded-full p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition"
+                >
+                  <Flaticon name="cross" className="text-xs" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitOrderEdit} className="p-4 sm:p-5 space-y-3.5 max-h-[75vh] overflow-y-auto text-xs">
+                {editOrderError && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-rose-700 font-semibold">
+                    {editOrderError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nama Pemesan</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      value={editOrderForm.customer_name}
+                      onChange={(e) => setEditOrderForm({ ...editOrderForm, customer_name: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-800 focus:border-[#E25C00] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">No. WhatsApp</label>
+                    <input
+                      type="text"
+                      required
+                      value={editOrderForm.customer_phone}
+                      onChange={(e) => setEditOrderForm({ ...editOrderForm, customer_phone: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-800 focus:border-[#E25C00] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Alamat Pengantaran</label>
+                  <textarea
+                    required
+                    rows={2}
+                    minLength={8}
+                    maxLength={500}
+                    value={editOrderForm.delivery_address}
+                    onChange={(e) => setEditOrderForm({ ...editOrderForm, delivery_address: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-800 focus:border-[#E25C00] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1.5">Daftar Item Pesanan</label>
+                  <div className="space-y-2">
+                    {editOrderForm.items.map((item, idx) => (
+                      <div key={item.productId} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-800 truncate">{item.name}</p>
+                          <p className="text-[11px] text-slate-500">{formatRupiah(item.price)} / paket</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditOrderForm((prev) => ({
+                                ...prev,
+                                items: prev.items
+                                  .map((it, i) => (i === idx ? { ...it, qty: Math.max(0, it.qty - 1) } : it))
+                                  .filter((it) => it.qty > 0),
+                              }))
+                            }
+                            className="h-7 w-7 rounded-full border border-slate-300 bg-white font-bold hover:bg-slate-100"
+                          >
+                            -
+                          </button>
+                          <span className="w-6 text-center font-black text-slate-900">{item.qty}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditOrderForm((prev) => ({
+                                ...prev,
+                                items: prev.items.map((it, i) =>
+                                  i === idx ? { ...it, qty: Math.min(99, it.qty + 1) } : it
+                                ),
+                              }))
+                            }
+                            className="h-7 w-7 rounded-full bg-[#E25C00] text-white font-bold hover:bg-[#c84f00]"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {products.length > 0 && (
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          const pid = e.target.value;
+                          if (!pid) return;
+                          const prod = products.find((p) => p.id === pid);
+                          if (!prod) return;
+                          setEditOrderForm((prev) => {
+                            const exists = prev.items.find((i) => i.productId === pid);
+                            if (exists) {
+                              return {
+                                ...prev,
+                                items: prev.items.map((i) =>
+                                  i.productId === pid ? { ...i, qty: Math.min(99, i.qty + 1) } : i
+                                ),
+                              };
+                            }
+                            return {
+                              ...prev,
+                              items: [
+                                ...prev.items,
+                                { productId: prod.id, name: prod.name, price: prod.price, qty: 1 },
+                              ],
+                            };
+                          });
+                          e.target.value = "";
+                        }}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                      >
+                        <option value="">+ Tambah Produk Lain ke Pesanan...</option>
+                        {products
+                          .filter((p) => p.is_available !== false && Number(p.stock_qty ?? 0) > 0)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({formatRupiah(p.price)} · Stok: {p.stock_qty ?? 0})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                  <span className="font-bold text-slate-700">
+                    Estimasi Total:{" "}
+                    <strong className="text-[#E25C00]">
+                      {formatRupiah(editOrderForm.items.reduce((s, i) => s + i.price * i.qty, 0))}
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingOrderEdit}
+                      onClick={() => setEditingOrder(null)}
+                      className="rounded-xl bg-slate-200 px-4 py-2 font-bold text-slate-700 hover:bg-slate-300"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingOrderEdit}
+                      className="rounded-xl bg-[#E25C00] px-4 py-2 font-bold text-white hover:bg-[#c84f00] disabled:opacity-50"
+                    >
+                      {isSavingOrderEdit ? "Menyimpan..." : "Simpan Perubahan"}
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
           </div>
         )}
@@ -3688,12 +3980,12 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
                   {/* Area Pilih File & Preview */}
                   <div className="flex flex-col sm:flex-row items-center gap-3">
-                    <div className="h-24 w-24 shrink-0 rounded-xl overflow-hidden border border-[#E6E1D6] bg-white p-1 flex items-center justify-center shadow-2xs">
+                    <div className="h-24 w-24 shrink-0 rounded-xl overflow-hidden border border-[#E6E1D6] bg-[#eeece4] p-1 flex items-center justify-center shadow-2xs">
                       {productFilePreview || productForm.image ? (
                         <img
                           src={productFilePreview || productForm.image}
                           alt="Preview Produk"
-                          className="h-full w-full object-cover rounded-lg"
+                          className="h-full w-full object-contain rounded-lg"
                           onError={(e) => {
                             (e.target as HTMLElement).style.display = "none";
                           }}
@@ -3712,6 +4004,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                         id="product-file-input"
                         accept="image/jpeg,image/png,image/webp"
                         onChange={handleProductFileChange}
+                        disabled={isUploadingProductFile}
                         className="hidden"
                       />
                       <div className="flex flex-wrap items-center gap-2 justify-center sm:justify-start">
@@ -3745,63 +4038,11 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                       )}
 
                       {productUploadError && (
-                        <p className="text-[11px] text-[#B91C1C] font-semibold">
+                        <p className="text-[11px] font-semibold text-[#B91C1C]" role="status">
                           {productUploadError}
                         </p>
                       )}
                     </div>
-                  </div>
-
-                  {/* Input manual atau URL gambar cadangan */}
-                  <div className="space-y-1 pt-2 border-t border-slate-200">
-                    <span className="text-[10px] text-slate-500 font-semibold">
-                      Atau gunakan URL / Path Gambar Langsung:
-                    </span>
-                    <input
-                      type="text"
-                      placeholder="https://... atau /images/..."
-                      value={productForm.image}
-                      onChange={(e) => setProductForm({ ...productForm, image: e.target.value })}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-mono text-slate-700 focus:border-[#E25C00] focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Preset gambar */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                    <span className="font-bold">Preset Cepat:</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedProductFile(null);
-                        setProductFilePreview("");
-                        setProductForm({ ...productForm, image: "/images/mie-ongklok.jpg" });
-                      }}
-                      className="rounded-lg bg-white hover:bg-orange-50 border border-slate-200 px-2 py-0.5 text-slate-700 font-semibold"
-                    >
-                      Mie Ongklok
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedProductFile(null);
-                        setProductFilePreview("");
-                        setProductForm({ ...productForm, image: "/images/purwaceng.jpg" });
-                      }}
-                      className="rounded-lg bg-white hover:bg-orange-50 border border-slate-200 px-2 py-0.5 text-slate-700 font-semibold"
-                    >
-                      Purwaceng
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedProductFile(null);
-                        setProductFilePreview("");
-                        setProductForm({ ...productForm, image: "/images/hero-dieng.jpg" });
-                      }}
-                      className="rounded-lg bg-white hover:bg-orange-50 border border-slate-200 px-2 py-0.5 text-slate-700 font-semibold"
-                    >
-                      Hero Titik 0 Dieng
-                    </button>
                   </div>
                 </div>
 
@@ -3834,6 +4075,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
                   <button
                     type="submit"
+                    disabled={isUploadingProductFile}
                     className="flex items-center gap-1.5 rounded-xl bg-[#E25C00] hover:bg-[#c84f00] text-white px-5 py-2 text-xs font-bold transition shadow-xs"
                   >
                     <Flaticon name="check-circle" className="text-xs" />

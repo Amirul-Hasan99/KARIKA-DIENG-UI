@@ -1,6 +1,6 @@
 # Architecture — D'Oleh-Oleh Dieng (`KARIKA-DIENG-UI`)
 
-Dokumen ini menjelaskan arsitektur sistem, aliran data pembayaran & pesanan, mekanisme sinkronisasi bukti transfer, serta pipeline pemrosesan gambar produk berbasis WebAssembly di browser.
+Dokumen ini menjelaskan arsitektur sistem, aliran data pembayaran dan pesanan, serta mekanisme sinkronisasi bukti transfer.
 
 ---
 
@@ -15,20 +15,20 @@ flowchart LR
   end
 
   subgraph Admin["Admin & Courier Client"]
-    ADM["/admin (Operational & Product Studio)"]
+    ADM["/admin (Operational & Product Management)"]
     DEL["/admin/delivery (2-State Courier Dispatch)"]
   end
 
   subgraph NextAPI["Next.js 15 App Router & Middleware"]
     MW["middleware.ts (HMAC-SHA256 Auth + Security Headers)"]
-    API_ORD["/api/orders/* (checkout, upload-payment-proof, cancel, confirm-cash, [orderId])"]
+    API_ORD["/api/orders/* (checkout, verify, upload-payment-proof, cancel, confirm-cash, [orderId])"]
     API_PROD["/api/products & /api/admin/upload"]
     API_ADM["/api/admin/orders & /api/admin/login"]
   end
 
   subgraph Store["Persistence Layer"]
-    NEON[("Neon PostgreSQL (orders, products)")]
-    LOCAL[("Local JSON Fallback (dev only)")]
+    NEON[("Neon PostgreSQL (Single Source of Truth: orders, products, store_settings, rate_limits)")]
+    LOCAL[("Local JSON Fallback (dev only when DATABASE_URL unset)")]
   end
 
   WA["WhatsApp Deep-Link Bridge (wa.me)"]
@@ -38,7 +38,7 @@ flowchart LR
   ORD -->|"Single Primary CTA"| WA
   ADM -->|"Polling 2.5s + Tab Focus Sync"| MW --> API_ADM
   DEL -->|"2-State PATCH (Dalam Pengiriman / Terkirim)"| MW --> API_ORD
-  ADM -->|"Auto-Studio PNG/WebP"| MW --> API_PROD
+  ADM -->|"CRUD Produk & Upload Foto"| MW --> API_PROD
   API_ORD --> NEON
   API_PROD --> NEON
   API_ADM --> NEON
@@ -49,13 +49,13 @@ flowchart LR
 
 ## 2. Routing & Hierarki Komponen Frontend
 
-- **`app/page.tsx`**: Landing page dengan Hero Card logo resmi, etalase 9 produk unggulan (grid 3x3), banner pesanan aktif dari `localStorage`, dan footer informasi toko.
+- **`app/page.tsx`**: Landing page dengan preview produk dari katalog, etalase produk, banner pesanan aktif dari `localStorage`, dan footer informasi toko.
 - **`app/catalog/page.tsx`**: Katalog lengkap, filter kategori, pencarian, manajemen keranjang (`localStorage`), validasi minimal 5 paket, `DeliveryLocationPicker` (kalkulasi jarak Haversine maks. 8 km), dan checkout (`qris` / `cod`).
 - **`app/orders/[orderId]/page.tsx`**: Halaman detail pesanan pembeli dengan polling 2 detik:
   - Menampilkan QRIS dinamis/statis toko dan form upload struk **hanya untuk metode QRIS**.
   - Menampilkan panel konfirmasi tunai yang ringkas **untuk metode COD (`cod`/`cash`)**.
   - Menyediakan **satu tombol utama WhatsApp** di bagian bawah halaman.
-- **`app/admin/page.tsx`**: Dashboard operasional admin (dilindungi middleware cookie HMAC-SHA256), memakai `useKitchenOrders()` dengan polling 2,5 detik + event `focus` & `visibilitychange`. Mengelola pesanan, lightbox bukti transfer pembeli, pengaturan QRIS/WA, serta CRUD produk & **Auto-Studio**.
+- **`app/admin/page.tsx`**: Dashboard operasional admin (dilindungi middleware cookie HMAC-SHA256), memakai `useKitchenOrders()` dengan polling 2,5 detik + event `focus` & `visibilitychange`. Mengelola pesanan, lightbox bukti transfer, pengaturan QRIS/WA, serta CRUD produk dan unggah foto.
 - **`app/admin/delivery/page.tsx`**: Halaman khusus pengantaran kurir dengan kartu berdensitas ringkas dan kontrol 2 status pengiriman.
 
 ---
@@ -83,22 +83,25 @@ stateDiagram-v2
 ```
 
 ### Sinkronisasi Bukti Transfer QRIS (`/orders/[orderId]` &rarr; `/admin`)
-1. Pembeli memilih file gambar struk pada `Form Upload Bukti Struk Transfer Pembeli`.
-2. Client mengompresi gambar ke JPEG (`maxDim: 1200px`, kualitas `0.82`) agar cepat diunggah pada jaringan dataran tinggi dan aman terhadap batas payload serverless.
-3. `POST /api/orders/upload-payment-proof` menyimpan Data URL langsung ke kolom `payment_proof_url` dan `payment_proof_uploaded_at` pada tabel `orders` di Neon PostgreSQL via `updateOrderPaymentProof()`.
-4. `getAllOrdersAdmin()` dan `getOrderById()` menggunakan helper `mapNeonRowToOrder()` yang memetakan `payment_proof_url` dan `payment_proof_uploaded_at` secara utuh, sehingga kartu pesanan di `/admin` langsung menampilkan tombol **`Lihat Bukti Transfer Pembeli`** tanpa perlu scan barcode.
+1. Saat checkout (`POST /api/orders/checkout`), server menghasilkan token akses pesanan berentropi tinggi, menyimpan hash SHA-256 ke kolom `orders.access_token_hash`, dan mengirim token mentah melalui cookie `HttpOnly` (`dioleh2_ord_<orderId>`). Request checkout juga diikat ke `Idempotency-Key` dan sidik jari SHA-256 payload kanonik (`orders.idempotency_payload_hash`):
+   - Retry dengan `Idempotency-Key` dan payload identik mengembalikan order yang sama tanpa membuat order baru atau mengurangi stok lagi.
+   - Jika browser belum menerima cookie pada respons pertama (*lost response*), replay akan merotasi `access_token_hash` di DB dan menerbitkan cookie `HttpOnly` baru; jika browser sudah mengirim cookie yang sah, cookie lama dipertahankan.
+   - Retry dengan `Idempotency-Key` sama tetapi payload berbeda ditolak dengan `409 Conflict`.
+   - `localStorage` (`karika_active_order`) hanya menyimpan metadata pelacakan non-PII (`orderId`, `orderNumber`, `totalAmount`, `paymentType`, status).
+2. Pembeli memilih file gambar struk pada `Form Upload Bukti Struk Transfer Pembeli`. Client mengompresi gambar ke JPEG (`maxDim: 1200px`, kualitas `0.82`).
+3. `POST /api/orders/upload-payment-proof` memverifikasi kepemilikan pesanan (cookie `HttpOnly` atau sesi admin), rate limit, ukuran payload, serta **magic bytes** biner asli (`JPG`/`PNG`/`WebP`) sebelum menyimpan ke kolom `payment_proof_url` dan `payment_proof_uploaded_at` pada tabel `orders` di Neon PostgreSQL.
+4. Pembayaran QRIS hanya berstatus `settlement` setelah admin terotorisasi memverifikasi bukti transfer melalui `POST /api/orders/confirm-cash`.
 
 ---
 
-## 4. Client-Side WASM Background Removal & Canvas Template Pipeline
+## 4. Keamanan, Migrasi Database, & Jalur Upgrade Next.js 16
 
-Pipeline di `lib/product-studio.ts` berjalan **100% di sisi client (browser)** tanpa biaya API eksternal:
+- **Otorisasi Berlapis (Defense-in-Depth):** `middleware.ts` melakukan pemeriksaan awal, dan setiap route mutasi admin (`/api/admin/*`, `/api/products`, `/api/menus/stock`, `/api/settings` POST, `/api/orders/[orderId]` PATCH, `/api/orders/cancel`, `/api/orders/confirm-cash`, `/api/seed` POST) memverifikasi sesi admin HMAC-SHA256 secara eksplisit di server.
+- **Data Minimization:** `GET /api/orders/[orderId]` mengembalikan ringkasan non-PII (`requires_verification: true`) untuk pemanggil publik tanpa cookie kepemilikan. `GET /api/settings` menyembunyikan daftar kurir dan nomor teleponnya dari pemanggil non-admin.
+- **Integritas Stok & State Machine:** `POST /api/orders/checkout` menggunakan transaksi PostgreSQL (`SELECT ... FOR UPDATE` + pengurangan `stock_qty` atomik + kalkulasi harga dari DB). `POST /api/orders/cancel` mengembalikan stok secara idempoten (`stock_restored`). Transisi status pembayaran dan pengiriman divalidasi oleh `lib/order-state-machine.ts`.
+- **Migrasi Database Berversi:** Skema dikelola di `migrations/` (`001_initial_schema.sql`, `002_security_and_constraints.sql`, `003_stock_reserved_and_idempotency.sql`) melalui `npm run db:migrate` (`scripts/migrate.js`), bukan DDL saat runtime request.
+  - *Backup sebelum migrasi:* Buat branch/snapshot di Neon Console atau jalankan `pg_dump "$DATABASE_URL" > backup_pre_migrate.sql`.
+  - *Rollback manual bila diperlukan:* Hapus constraint/index/kolom baru (`DROP INDEX IF EXISTS idx_orders_idempotency_key; ALTER TABLE orders DROP COLUMN IF EXISTS idempotency_key, DROP COLUMN IF EXISTS stock_reserved, DROP COLUMN IF EXISTS stock_restored, DROP COLUMN IF EXISTS access_token_hash;`) lalu hapus baris versi terkait dari `schema_migrations`.
+- **Rencana Upgrade Next.js 16:** Aplikasi saat ini berjalan pada Next.js `15.5.29` dengan `middleware.ts`. Saat upgrade ke Next.js 16: (1) perbarui `next`, `react`, `react-dom`, dan `eslint-config-next` ke v16 secara bersamaan; (2) migrasikan `middleware.ts` menjadi `proxy.ts` dengan export `proxy()`; (3) verifikasi seluruh `params`/`cookies`/`headers` async APIs dan jalankan `npx tsc --noEmit`, `npm run lint`, `npm run build`, serta `npm test`.
 
-1. **Input**: Admin memilih file mentah (`JPG`/`PNG`/`WEBP`, maks. 5 MB) di modal Tambah/Edit Produk (`/admin`).
-2. **Background Removal (`removeProductBackground`)**:
-   - Memuat `@imgly/background-removal` secara dinamis (*lazy import*) dengan progress callback.
-   - Menghasilkan cutout transparan, lalu memindai bounding box piksel non-transparan (`alpha > 12`) untuk memotong margin kosong (*auto-trim*) dan menempatkan objek di tengah kanvas `800×800` pada skala `~78%`.
-3. **Compositor (`renderStudioProductImage`)**:
-   - Mode **`Transparan Murni (PNG)`**: Mengekspor PNG transparan `800×800`.
-   - Mode **`Template Katalog D'Oleh-Oleh`**: Menggambar latar hangat gradasi `#FAF8F3` &rarr; `#EAE4D7`, aksen garis hijau-amber khas Dieng, bayangan elips kontak di bawah produk, badge merek `D'OLEH-OLEH`, dan badge kemasan opsional (`packBadge`), lalu mengekspor sebagai `WebP` teroptimasi.
-4. **Upload**: Pada environment produksi Vercel (filesystem ephemeral), `/api/admin/upload` mengembalikan Data URL hasil optimasi untuk disimpan permanen di kolom `products.image` Neon DB.
+---

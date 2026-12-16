@@ -44,20 +44,22 @@ export async function getAllKarikaProducts(): Promise<KarikaProduct[]> {
         ORDER BY created_at ASC
       `;
       if (Array.isArray(rows)) {
-        const stockMap = getMenuStockMap();
-        return rows.map((r: any) => ({
-          id: r.id,
-          name: r.name,
-          group: r.group,
-          pack: r.pack,
-          price: Number(r.price),
-          description: r.description || "",
-          image: r.image || "/images/hero-dieng.jpg",
-          source: r.source || undefined,
-          note: r.note || undefined,
-          is_available: stockMap[r.id] !== undefined ? stockMap[r.id] : (r.is_available !== false),
-          stock_qty: r.stock_qty !== undefined ? Number(r.stock_qty) : 50,
-        }));
+        return rows.map((r: any) => {
+          const stockQty = r.stock_qty !== undefined ? Number(r.stock_qty) : 50;
+          return {
+            id: r.id,
+            name: r.name,
+            group: r.group,
+            pack: r.pack,
+            price: Number(r.price),
+            description: r.description || "",
+            image: r.image || "/images/hero-dieng.jpg",
+            source: r.source || undefined,
+            note: r.note || undefined,
+            is_available: r.is_available !== false && stockQty > 0,
+            stock_qty: stockQty,
+          };
+        });
       }
     } catch (err) {
       console.error("[products] Neon read failed.", err);
@@ -73,19 +75,17 @@ export async function getAllKarikaProducts(): Promise<KarikaProduct[]> {
 
   // Local fallback
   const products = readLocalProducts();
-  const stockMap = getMenuStockMap();
   return products.map((prod) => ({
     ...prod,
-    is_available: stockMap[prod.id] !== undefined ? stockMap[prod.id] : (prod.is_available !== false),
+    is_available: prod.is_available !== false && Number(prod.stock_qty ?? 50) > 0,
   }));
 }
 
 export function getAllKarikaProductsSync(): KarikaProduct[] {
   const products = readLocalProducts();
-  const stockMap = getMenuStockMap();
   return products.map((prod) => ({
     ...prod,
-    is_available: stockMap[prod.id] !== undefined ? stockMap[prod.id] : (prod.is_available !== false),
+    is_available: prod.is_available !== false && Number(prod.stock_qty ?? 50) > 0,
   }));
 }
 
@@ -105,6 +105,7 @@ export async function createKarikaProduct(productData: {
     .replace(/(^-|-$)/g, "");
   const id = `${idSlug}-${Date.now().toString(36)}`;
 
+  const resolvedStock = productData.stock_qty !== undefined ? Number(productData.stock_qty) : 50;
   const newProduct: KarikaProduct = {
     id,
     name: productData.name,
@@ -113,8 +114,13 @@ export async function createKarikaProduct(productData: {
     price: Number(productData.price) || 0,
     description: productData.description || "",
     image: productData.image || "/images/hero-dieng.jpg",
-    stock_qty: productData.stock_qty !== undefined ? Number(productData.stock_qty) : 50,
-    is_available: productData.is_available !== undefined ? Boolean(productData.is_available) : true,
+    stock_qty: resolvedStock,
+    is_available:
+      resolvedStock <= 0
+        ? false
+        : productData.is_available !== undefined
+        ? Boolean(productData.is_available)
+        : true,
   };
 
   // Production writes must be confirmed by the persistent database.
@@ -160,27 +166,37 @@ export async function updateKarikaProduct(
   id: string,
   updates: Partial<KarikaProduct>
 ): Promise<KarikaProduct | null> {
+  const normalizedUpdates: Partial<KarikaProduct> = { ...updates };
+  if (normalizedUpdates.stock_qty !== undefined) {
+    const qty = Number(normalizedUpdates.stock_qty);
+    if (qty <= 0) {
+      normalizedUpdates.is_available = false;
+    } else if (normalizedUpdates.is_available === undefined) {
+      normalizedUpdates.is_available = true;
+    }
+  }
+
   const sql = getNeonSql();
   if (sql) {
     try {
       await ensureNeonTables();
       const rows = await sql`
         UPDATE products SET
-          name = COALESCE(${updates.name !== undefined ? String(updates.name) : null}, name),
-          "group" = COALESCE(${updates.group || null}, "group"),
-          pack = COALESCE(${updates.pack !== undefined ? String(updates.pack) : null}, pack),
-          price = COALESCE(${updates.price !== undefined ? Number(updates.price) : null}, price),
-          description = COALESCE(${updates.description !== undefined ? String(updates.description) : null}, description),
-          image = COALESCE(${updates.image !== undefined ? String(updates.image) : null}, image),
-          is_available = COALESCE(${updates.is_available !== undefined ? Boolean(updates.is_available) : null}, is_available),
-          stock_qty = COALESCE(${updates.stock_qty !== undefined ? Number(updates.stock_qty) : null}, stock_qty),
+          name = COALESCE(${normalizedUpdates.name !== undefined ? String(normalizedUpdates.name) : null}, name),
+          "group" = COALESCE(${normalizedUpdates.group || null}, "group"),
+          pack = COALESCE(${normalizedUpdates.pack !== undefined ? String(normalizedUpdates.pack) : null}, pack),
+          price = COALESCE(${normalizedUpdates.price !== undefined ? Number(normalizedUpdates.price) : null}, price),
+          description = COALESCE(${normalizedUpdates.description !== undefined ? String(normalizedUpdates.description) : null}, description),
+          image = COALESCE(${normalizedUpdates.image !== undefined ? String(normalizedUpdates.image) : null}, image),
+          is_available = COALESCE(${normalizedUpdates.is_available !== undefined ? Boolean(normalizedUpdates.is_available) : null}, is_available),
+          stock_qty = COALESCE(${normalizedUpdates.stock_qty !== undefined ? Number(normalizedUpdates.stock_qty) : null}, stock_qty),
           updated_at = NOW()
         WHERE id = ${id}
         RETURNING id, name, "group", pack, price, description, image, source, note, is_available, stock_qty;
       `;
       if (!rows.length) return null;
       const row: any = rows[0];
-      if (updates.is_available !== undefined) setMenuItemAvailability(id, updates.is_available);
+      if (normalizedUpdates.is_available !== undefined) setMenuItemAvailability(id, normalizedUpdates.is_available);
       return {
         id: row.id,
         name: row.name,
@@ -209,14 +225,14 @@ export async function updateKarikaProduct(
 
   const merged: KarikaProduct = {
     id,
-    name: updates.name !== undefined ? String(updates.name) : (current?.name || id),
-    group: updates.group || current?.group || "Carica",
-    pack: updates.pack !== undefined ? String(updates.pack) : (current?.pack || "1 paket"),
-    description: updates.description !== undefined ? String(updates.description) : (current?.description || ""),
-    image: updates.image !== undefined ? String(updates.image) : (current?.image || "/images/hero-dieng.jpg"),
-    price: updates.price !== undefined ? Number(updates.price) : (current?.price || 0),
-    stock_qty: updates.stock_qty !== undefined ? Number(updates.stock_qty) : (current?.stock_qty || 50),
-    is_available: updates.is_available !== undefined ? Boolean(updates.is_available) : (current?.is_available !== false),
+    name: normalizedUpdates.name !== undefined ? String(normalizedUpdates.name) : (current?.name || id),
+    group: normalizedUpdates.group || current?.group || "Carica",
+    pack: normalizedUpdates.pack !== undefined ? String(normalizedUpdates.pack) : (current?.pack || "1 paket"),
+    description: normalizedUpdates.description !== undefined ? String(normalizedUpdates.description) : (current?.description || ""),
+    image: normalizedUpdates.image !== undefined ? String(normalizedUpdates.image) : (current?.image || "/images/hero-dieng.jpg"),
+    price: normalizedUpdates.price !== undefined ? Number(normalizedUpdates.price) : (current?.price || 0),
+    stock_qty: normalizedUpdates.stock_qty !== undefined ? Number(normalizedUpdates.stock_qty) : (current?.stock_qty ?? 50),
+    is_available: normalizedUpdates.is_available !== undefined ? Boolean(normalizedUpdates.is_available) : (current?.is_available !== false),
   };
 
   if (index !== -1) {
@@ -224,8 +240,8 @@ export async function updateKarikaProduct(
     saveLocalProducts(local);
   }
 
-  if (updates.is_available !== undefined) {
-    setMenuItemAvailability(id, updates.is_available);
+  if (normalizedUpdates.is_available !== undefined) {
+    setMenuItemAvailability(id, normalizedUpdates.is_available);
   }
 
   return merged;

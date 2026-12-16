@@ -190,7 +190,7 @@ export default function CartDrawer({ isOpen, onClose, onCheckout }: CartDrawerPr
 
                         {item.notes && (
                           <p className="mt-1 text-[10px] italic text-slate-400">
-                            Catatan: "{item.notes}"
+                            Catatan: &quot;{item.notes}&quot;
                           </p>
                         )}
                       </div>

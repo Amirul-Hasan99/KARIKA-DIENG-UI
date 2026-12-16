@@ -21,7 +21,7 @@ Sistem E-Commerce & Manajemen Pengantaran Lokal untuk **D'Oleh-Oleh Dieng** — 
 4. **Dashboard Operasional Admin (`/admin`)**:
    - Ringkasan omzet, jumlah pesanan aktif, dan manajemen status pembayaran/pesanan.
    - Sinkronisasi otomatis bukti transfer QRIS pembeli (tanpa ketergantungan scan barcode), lengkap dengan lightbox pratinjau resolusi penuh dan slot status konsisten pada seluruh pesanan QRIS.
-   - **Auto-Studio Foto Produk:** Penghapusan background otomatis di browser (`@imgly/background-removal` via WebAssembly/ONNX) dengan pilihan output **Transparan Murni (PNG)** atau **Template Katalog D'Oleh-Oleh** berbasis HTML5 Canvas.
+   - Manajemen produk mencakup tambah, edit, hapus, dan unggah foto produk dengan validasi format gambar.
 5. **Panel Pengiriman 2-Tahap (`/admin/delivery`)**:
    - Kartu pengiriman ringkas (*compact density*) dengan rute Google Maps dan alur status 2 tahap: **`Dalam Pengiriman`** &rarr; **`Terkirim`**.
 
@@ -32,7 +32,6 @@ Sistem E-Commerce & Manajemen Pengantaran Lokal untuk **D'Oleh-Oleh Dieng** — 
 - **Framework:** Next.js 15 (App Router), React 19, TypeScript 5
 - **Styling:** Tailwind CSS 3 (`Plus Jakarta Sans` + `JetBrains Mono`)
 - **Database & Persistence:** Neon Serverless PostgreSQL (`@neondatabase/serverless`) + local JSON cache fallback untuk dev
-- **AI Image Processing:** `@imgly/background-removal` (Client-Side WASM/ONNX) + HTML5 Canvas Compositor
 - **Security:** HMAC-SHA256 Admin Session Cookie (`dioleh2_admin_session`), Rate Limiting, Security Headers (`X-Frame-Options`, `nosniff`, `HSTS`)
 - **Deployment:** Vercel
 
@@ -41,45 +40,31 @@ Sistem E-Commerce & Manajemen Pengantaran Lokal untuk **D'Oleh-Oleh Dieng** — 
 ## Struktur Direktori Proyek
 
 ```text
-KARIKA-DIENG-BACKUP/
-├── app/
-│   ├── page.tsx                              # Landing page utama, hero logo & produk favorit
-│   ├── layout.tsx                            # Root layout, Google Fonts & metadata favicon
-│   ├── globals.css                           # Token warna "Dieng Highland Craft" & utilitas
-│   ├── icon.png                              # App icon / favicon resmi
-│   ├── catalog/page.tsx                      # Katalog lengkap, keranjang & checkout GPS
-│   ├── orders/page.tsx                       # Pencarian pesanan via No. WA / Order ID
-│   ├── orders/[orderId]/page.tsx             # Detail pesanan, QRIS/COD & upload struk
-│   ├── admin/
-│   │   ├── layout.tsx                        # Proteksi sesi & verifikasi admin
-│   │   ├── login/page.tsx                    # Halaman login admin
-│   │   ├── page.tsx                          # Dashboard operasional, CRUD produk & Auto-Studio
-│   │   ├── delivery/page.tsx                 # Panel pengiriman 2-tahap kurir
-│   │   └── kitchen/page.tsx                  # Antrean penyiapan paket toko
-│   └── api/
-│       ├── products/route.ts                 # CRUD produk (Neon DB + fallback)
-│       ├── admin/login|logout|orders|upload/ # Endpoint khusus admin (HMAC-protected)
-│       └── orders/checkout|search|cancel|confirm-cash|upload-payment-proof|[orderId]/
-├── components/
-│   ├── admin/AdminRevenueChart.tsx           # Grafik pendapatan ECharts
-│   ├── customer/DeliveryLocationPicker.tsx   # Pemilih titik GPS & kalkulator jarak 8 km
-│   └── ui/                                   # Komponen UI standar (Button, Card, BrandLogo, Flaticon)
-├── hooks/
-│   └── useKitchenOrders.ts                   # Polling real-time & tab-focus sync pesanan
-├── lib/
-│   ├── auth.ts                               # Verifikasi token sesi HMAC-SHA256
-│   ├── db.ts                                 # Koneksi & inisialisasi tabel Neon PostgreSQL
-│   ├── karika-products.ts                    # Data access layer produk (Dual-write)
-│   ├── order-store.ts                        # Data access layer pesanan & bukti transfer
-│   └── product-studio.ts                     # Pipeline WASM background removal & template canvas
-├── public/
-│   ├── icon-d-oleh2.png                      # Favicon PNG 256x256
-│   └── images/                               # Logo resmi & 9 foto produk katalog
-└── scripts/                                  # Script QA end-to-end & sinkronisasi data
+KARIKA-DIENG-UI/
+|-- app/                 # Next.js App Router pages, layouts, and API routes
+|   |-- admin/            # Admin, kitchen, login, and delivery screens
+|   |-- api/              # Admin, order, product, menu, and settings endpoints
+|   |-- catalog/          # Store catalog and checkout
+|   |-- orders/           # Order lookup and detail pages
+|   |-- table/            # Table ordering page
+|   |-- icon.png          # Next.js app icon / favicon
+|   |-- layout.tsx        # Root layout, fonts, and metadata
+|   `-- page.tsx          # Landing page
+|-- components/           # Admin, customer, and shared UI components
+|-- data/                 # Safe development JSON defaults
+|-- hooks/                # Client-side React hooks
+|-- lib/                  # Authentication, database, validation, and domain logic
+|-- migrations/           # Versioned PostgreSQL migrations
+|-- public/               # Static logo, favicon, and product images
+|-- scripts/              # Database migration and maintenance tools
+|-- store/                # Client-side cart store
+|-- tests/                # Security and domain tests
+`-- types/                # Shared TypeScript types
 ```
 
----
+Local private settings belong in the ignored `data/settings.local.json`; do not commit customer data, payment QR codes, or staff contact details.
 
+---
 ## Environment Variables
 
 Buat file `.env.local` pada root proyek untuk pengembangan lokal (dan atur di Vercel Environment Variables untuk produksi):

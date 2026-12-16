@@ -1,120 +1,116 @@
 /**
- * Rate Limiter - Production-Safe with Neon DB Backend
- * Replaces in-memory Map for serverless/multi-instance deployments
+ * Rate Limiter - Production-Safe with Atomic Neon PostgreSQL Backend
+ * Fails closed in production if the rate-limit store is unavailable.
  */
 
+import { NextRequest } from "next/server";
 import { getNeonSql } from "@/lib/db";
 
-interface RateLimitResult {
+export interface RateLimitResult {
   allowed: boolean;
   remaining: number;
   resetAt: number;
+  storeUnavailable?: boolean;
+}
+
+export function extractClientIp(request: Request | NextRequest): string {
+  const cfIp = request.headers.get("cf-connecting-ip");
+  if (cfIp) return cfIp.trim().slice(0, 64);
+
+  const realIp = request.headers.get("x-real-ip");
+  if (realIp) return realIp.trim().slice(0, 64);
+
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first.slice(0, 64);
+  }
+
+  return "local";
 }
 
 /**
- * Check and increment rate limit for an IP address
- * @param ip - Client IP address
- * @param maxAttempts - Maximum attempts allowed (default: 8)
- * @param windowMs - Time window in milliseconds (default: 10 minutes)
+ * Atomically check and increment rate limit for a key (e.g. "login:1.2.3.4").
+ * In production, fails closed if Neon PostgreSQL is unavailable.
  */
 export async function checkRateLimit(
-  ip: string,
+  key: string,
   maxAttempts = 8,
   windowMs = 10 * 60 * 1000
 ): Promise<RateLimitResult> {
+  const normalizedKey = key.slice(0, 120);
+  const now = Date.now();
+  const nextResetAt = now + windowMs;
   const sql = getNeonSql();
-  
-  // Fallback to in-memory if DB not available (dev only)
+
   if (!sql) {
-    console.warn("[rate-limit] Database not available, using in-memory fallback");
-    return inMemoryRateLimit(ip, maxAttempts, windowMs);
+    if (process.env.NODE_ENV === "production") {
+      console.error("[rate-limit] Database unavailable in production; failing closed.");
+      return { allowed: false, remaining: 0, resetAt: nextResetAt, storeUnavailable: true };
+    }
+    return inMemoryRateLimit(normalizedKey, maxAttempts, windowMs);
   }
 
-  const now = Date.now();
-  const resetAt = now + windowMs;
-
   try {
-    // Create table if not exists
-    await sql`
-      CREATE TABLE IF NOT EXISTS rate_limits (
-        ip VARCHAR(45) PRIMARY KEY,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        reset_at BIGINT NOT NULL
-      )
-    `;
+    const rows = (await sql`
+      INSERT INTO rate_limits (ip, attempts, reset_at)
+      VALUES (${normalizedKey}, 1, ${nextResetAt})
+      ON CONFLICT (ip) DO UPDATE SET
+        attempts = CASE
+          WHEN rate_limits.reset_at < ${now} THEN 1
+          ELSE rate_limits.attempts + 1
+        END,
+        reset_at = CASE
+          WHEN rate_limits.reset_at < ${now} THEN ${nextResetAt}
+          ELSE rate_limits.reset_at
+        END
+      RETURNING attempts, reset_at
+    `) as Array<{ attempts: number | string; reset_at: number | string }>;
 
-    // Get current rate limit state
-    const result = await sql`
-      SELECT attempts, reset_at FROM rate_limits WHERE ip = ${ip}
-    `;
+    const record = rows[0];
+    const attempts = Number(record?.attempts ?? 1);
+    const resetAt = Number(record?.reset_at ?? nextResetAt);
 
-    if (result.length === 0) {
-      // First attempt - insert new record
-      await sql`
-        INSERT INTO rate_limits (ip, attempts, reset_at)
-        VALUES (${ip}, 1, ${resetAt})
-      `;
-      return { allowed: true, remaining: maxAttempts - 1, resetAt };
-    }
-
-    const record = result[0];
-    const currentResetAt = Number(record.reset_at);
-    const currentAttempts = Number(record.attempts);
-
-    // Check if window has expired
-    if (currentResetAt < now) {
-      // Reset the counter
-      await sql`
-        UPDATE rate_limits 
-        SET attempts = 1, reset_at = ${resetAt}
-        WHERE ip = ${ip}
-      `;
-      return { allowed: true, remaining: maxAttempts - 1, resetAt };
-    }
-
-    // Check if limit exceeded
-    if (currentAttempts >= maxAttempts) {
+    if (attempts > maxAttempts) {
       return {
         allowed: false,
         remaining: 0,
-        resetAt: currentResetAt,
+        resetAt,
       };
     }
 
-    // Increment counter
-    await sql`
-      UPDATE rate_limits 
-      SET attempts = attempts + 1
-      WHERE ip = ${ip}
-    `;
-
     return {
       allowed: true,
-      remaining: maxAttempts - currentAttempts - 1,
-      resetAt: currentResetAt,
+      remaining: Math.max(0, maxAttempts - attempts),
+      resetAt,
     };
   } catch (error) {
-    console.error("[rate-limit] Database error, using in-memory fallback:", error);
-    return inMemoryRateLimit(ip, maxAttempts, windowMs);
+    console.error("[rate-limit] Database error:", error);
+    if (process.env.NODE_ENV === "production") {
+      return { allowed: false, remaining: 0, resetAt: nextResetAt, storeUnavailable: true };
+    }
+    return inMemoryRateLimit(normalizedKey, maxAttempts, windowMs);
   }
 }
 
 /**
- * Reset rate limit for an IP (e.g., after successful login)
+ * Reset rate limit for a key (e.g., after successful login)
  */
-export async function resetRateLimit(ip: string): Promise<void> {
+export async function resetRateLimit(key: string): Promise<void> {
+  const normalizedKey = key.slice(0, 120);
+  memoryStore.delete(normalizedKey);
   const sql = getNeonSql();
   if (!sql) return;
 
   try {
-    await sql`DELETE FROM rate_limits WHERE ip = ${ip}`;
+    await sql`DELETE FROM rate_limits WHERE ip = ${normalizedKey}`;
   } catch (error) {
     console.error("[rate-limit] Failed to reset rate limit:", error);
   }
 }
 
 /**
- * Clean up expired rate limit entries (run periodically)
+ * Clean up expired rate limit entries
  */
 export async function cleanupExpiredRateLimits(): Promise<void> {
   const sql = getNeonSql();
@@ -128,19 +124,19 @@ export async function cleanupExpiredRateLimits(): Promise<void> {
   }
 }
 
-// In-memory fallback for development
+// In-memory fallback for local development only (never used in production)
 const memoryStore = new Map<string, { count: number; resetAt: number }>();
 
 function inMemoryRateLimit(
-  ip: string,
+  key: string,
   maxAttempts: number,
   windowMs: number
 ): RateLimitResult {
   const now = Date.now();
-  const attempt = memoryStore.get(ip);
+  const attempt = memoryStore.get(key);
 
   if (!attempt || attempt.resetAt < now) {
-    memoryStore.set(ip, { count: 1, resetAt: now + windowMs });
+    memoryStore.set(key, { count: 1, resetAt: now + windowMs });
     return { allowed: true, remaining: maxAttempts - 1, resetAt: now + windowMs };
   }
 
@@ -149,11 +145,11 @@ function inMemoryRateLimit(
   }
 
   attempt.count++;
-  memoryStore.set(ip, attempt);
+  memoryStore.set(key, attempt);
 
   return {
     allowed: true,
-    remaining: maxAttempts - attempt.count,
+    remaining: Math.max(0, maxAttempts - attempt.count),
     resetAt: attempt.resetAt,
   };
 }

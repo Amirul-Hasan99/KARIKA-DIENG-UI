@@ -1,519 +1,452 @@
 import fs from "fs";
 import path from "path";
-import { Order, OrderStatus, PaymentStatus } from "@/types";
-import { adminDb } from "@/lib/firebase-admin";
-import { getNeonSql, ensureNeonTables } from "@/lib/db";
+import { timingSafeEqual } from "node:crypto";
+import { Order, OrderItem, OrderStatus, PaymentStatus } from "@/types";
+import { getNeonSql, withPgTransaction } from "@/lib/db";
+import {
+  DeliveryStatus,
+  mapDeliveryToOrderStatus,
+  mapOrderToDeliveryStatus,
+  validateCancellation,
+  validateDeliveryTransition,
+  validatePaymentTransition,
+} from "@/lib/order-state-machine";
+import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
 
-// Global singleton map to survive Next.js module reloads in development
 declare global {
-  var __globalOrdersStore: Map<string, Order> | undefined;
   var __globalMenuStock: Map<string, boolean> | undefined;
-}
-
-if (!global.__globalOrdersStore) {
-  global.__globalOrdersStore = new Map<string, Order>();
 }
 
 if (!global.__globalMenuStock) {
   global.__globalMenuStock = new Map<string, boolean>();
 }
 
-const ordersStore = global.__globalOrdersStore;
-const hasFirestoreCredentials = () => Boolean(adminDb && process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY);
-
-const DATA_DIR = path.join(process.cwd(), "data");
-const ORDERS_FILE = path.join(DATA_DIR, "orders.json");
-
-function ensureDataFile() {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    if (!fs.existsSync(ORDERS_FILE)) {
-      fs.writeFileSync(ORDERS_FILE, "[]", "utf-8");
-    }
-  } catch (err) {
-    console.warn("[order-store] Failed to ensure data file:", err);
+function getDevDataDir(): string {
+  if (process.env.NODE_ENV !== "production" && process.env.KARIKA_DEV_DATA_DIR) {
+    return process.env.KARIKA_DEV_DATA_DIR;
   }
+  return path.join(process.cwd(), "data");
 }
 
-export function loadOrdersFromFile(): Order[] {
+function isProduction(): boolean {
+  return process.env.NODE_ENV === "production";
+}
+
+function loadOrdersFromFile(): Order[] {
+  if (isProduction()) return [];
   try {
-    ensureDataFile();
-    if (fs.existsSync(ORDERS_FILE)) {
-      const content = fs.readFileSync(ORDERS_FILE, "utf-8");
-      return JSON.parse(content || "[]");
+    const ordersFile = path.join(getDevDataDir(), "orders.json");
+    if (fs.existsSync(ordersFile)) {
+      const content = fs.readFileSync(ordersFile, "utf-8");
+      const parsed = JSON.parse(content || "[]");
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch (err) {
-    console.warn("[order-store] Failed to load orders from file:", err);
+    console.warn("[order-store] Failed to load dev orders file:", err);
   }
   return [];
 }
 
-export function saveOrdersToFile(orders: Order[]) {
+function saveOrdersToFile(orders: Order[]): void {
+  if (isProduction()) return;
   try {
-    ensureDataFile();
-    fs.writeFileSync(ORDERS_FILE, JSON.stringify(orders, null, 2), "utf-8");
+    const dataDir = getDevDataDir();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(dataDir, "orders.json"), JSON.stringify(orders, null, 2), "utf-8");
   } catch (err) {
-    console.warn("[order-store] Failed to save orders to file:", err);
+    console.warn("[order-store] Failed to save dev orders file:", err);
   }
 }
 
-function persistOrderToDisk(order: Order) {
+function loadDevProductsFromFile(): KarikaProduct[] {
   try {
-    const list = loadOrdersFromFile();
-    const idx = list.findIndex((o) => o.id === order.id || o.order_number === order.order_number);
-    if (idx >= 0) {
-      list[idx] = order;
-    } else {
-      list.unshift(order);
+    const productsFile = path.join(getDevDataDir(), "products.json");
+    if (fs.existsSync(productsFile)) {
+      const parsed = JSON.parse(fs.readFileSync(productsFile, "utf-8"));
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
-    saveOrdersToFile(list);
-  } catch (err) {
-    console.warn("[order-store] Failed to persist single order to disk:", err);
-  }
+  } catch {}
+  return getAllKarikaProductsSyncFallback();
 }
 
-// Initial populate of in-memory store from disk
-try {
-  const initialDiskOrders = loadOrdersFromFile();
-  for (const o of initialDiskOrders) {
-    if (o && o.id) {
-      ordersStore.set(o.id, o);
-    }
-  }
-} catch (err) {}
+function getAllKarikaProductsSyncFallback(): KarikaProduct[] {
+  return INITIAL_KARIKA_PRODUCTS.map((p) => ({ ...p }));
+}
 
-async function saveOrderToNeon(order: Order): Promise<boolean> {
+function saveDevProductsToFile(products: KarikaProduct[]): void {
+  if (isProduction()) return;
   try {
-    const sql = getNeonSql();
-    if (!sql || global.__neonReachable === false) return false;
-    await ensureNeonTables();
-
-    const writePromise = sql`
-      INSERT INTO orders (
-        id, order_number, customer_id, table_id, table_number,
-        customer_name, customer_phone, delivery_address, coordinates,
-        delivery_distance_km, total_amount, payment_status, order_status,
-        delivery_status, payment_type, midtrans_transaction_id, snap_token,
-        snap_redirect_url, items, payment_proof_url, payment_proof_uploaded_at,
-        courier_id, courier_name, courier_phone, created_at, updated_at
-      ) VALUES (
-        ${order.id},
-        ${order.order_number},
-        ${order.customer_id || null},
-        ${order.table_id || 'delivery'},
-        ${order.table_number || 'delivery'},
-        ${order.customer_name || null},
-        ${order.customer_phone || null},
-        ${order.delivery_address || null},
-        ${order.coordinates ? JSON.stringify(order.coordinates) : null}::jsonb,
-        ${order.delivery_distance_km || 0},
-        ${order.total_amount || 0},
-        ${order.payment_status || 'pending'},
-        ${order.order_status || 'received'},
-        ${order.delivery_status || 'pending'},
-        ${order.payment_type || 'qris'},
-        ${order.midtrans_transaction_id || null},
-        ${order.snap_token || null},
-        ${order.snap_redirect_url || null},
-        ${JSON.stringify(order.items || [])}::jsonb,
-        ${order.payment_proof_url || null},
-        ${order.payment_proof_uploaded_at || null},
-        ${order.courier_id || null},
-        ${order.courier_name || null},
-        ${order.courier_phone || null},
-        ${order.created_at || new Date().toISOString()},
-        ${order.updated_at || new Date().toISOString()}
-      )
-      ON CONFLICT (id) DO UPDATE SET
-        payment_status = EXCLUDED.payment_status,
-        order_status = EXCLUDED.order_status,
-        delivery_status = EXCLUDED.delivery_status,
-        delivery_address = EXCLUDED.delivery_address,
-        coordinates = EXCLUDED.coordinates,
-        delivery_distance_km = EXCLUDED.delivery_distance_km,
-        payment_proof_url = COALESCE(EXCLUDED.payment_proof_url, orders.payment_proof_url),
-        payment_proof_uploaded_at = COALESCE(EXCLUDED.payment_proof_uploaded_at, orders.payment_proof_uploaded_at),
-        courier_id = COALESCE(EXCLUDED.courier_id, orders.courier_id),
-        courier_name = COALESCE(EXCLUDED.courier_name, orders.courier_name),
-        courier_phone = COALESCE(EXCLUDED.courier_phone, orders.courier_phone),
-        updated_at = EXCLUDED.updated_at
-    `;
-
-    const timeoutPromise = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('Neon query timeout (6000ms)')), 6000)
-    );
-
-    await Promise.race([writePromise, timeoutPromise]);
-    return true;
-  } catch (err: any) {
-    console.warn("[order-store] Neon write note:", err?.message || err);
-    return false;
-  }
+    const dataDir = getDevDataDir();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(dataDir, "products.json"), JSON.stringify(products, null, 2), "utf-8");
+  } catch {}
 }
 
-/**
- * Migrates local disk orders to Neon PostgreSQL safely without losing data.
- */
-export async function syncLocalOrdersToNeon(): Promise<number> {
-  try {
-    const sql = getNeonSql();
-    if (!sql || global.__neonReachable === false) return 0;
-    await ensureNeonTables();
-
-    const diskOrders = loadOrdersFromFile();
-    if (diskOrders.length === 0) return 0;
-
-    let syncedCount = 0;
-    for (const order of diskOrders) {
-      if (order && order.id) {
-        const ok = await saveOrderToNeon(order);
-        if (ok) syncedCount++;
-      }
-    }
-    return syncedCount;
-  } catch (err: any) {
-    console.warn("[order-store] Background sync to Neon warning:", err?.message);
-    return 0;
+function persistDevOrderToDisk(order: Order): void {
+  const list = loadOrdersFromFile();
+  const idx = list.findIndex((o) => o.id === order.id || o.order_number === order.order_number);
+  if (idx >= 0) {
+    list[idx] = order;
+  } else {
+    list.unshift(order);
   }
+  saveOrdersToFile(list);
 }
 
-export async function saveOrder(order: Order): Promise<Order> {
-  // Production must not report success until Neon confirms the write.
-  try {
-    const savedToNeon = await saveOrderToNeon(order);
-    if (savedToNeon) {
-      (global as any).__neonReachable = true;
-      ordersStore.set(order.id, order);
-      return order;
-    }
-  } catch (err) {
-    console.warn("[order-store] Neon save failed.", err);
-  }
-
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Pesanan tidak dapat disimpan ke database.");
-  }
-
-  // Local development fallback only.
-  ordersStore.set(order.id, order);
-  persistOrderToDisk(order);
-
-  // 3. Fallback to Firestore if configured
-  if (hasFirestoreCredentials() && process.env.FIREBASE_CLIENT_EMAIL) {
-    try {
-      await adminDb!.collection("orders").doc(order.id).create(order);
-    } catch (err) {
-      console.warn("[order-store] Firestore write fallback note:", err);
-    }
-  }
-  return order;
-}
-
-function mapNeonRowToOrder(row: any): Order {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function mapNeonRowToOrder(row: any): Order {
   return {
     id: row.id,
     order_number: row.order_number,
-    customer_id: row.customer_id,
-    table_id: row.table_id || 'delivery',
-    table_number: row.table_number || 'delivery',
-    customer_name: row.customer_name,
-    customer_phone: row.customer_phone,
-    delivery_address: row.delivery_address,
-    coordinates: typeof row.coordinates === 'string' ? JSON.parse(row.coordinates) : row.coordinates,
+    customer_id: row.customer_id || undefined,
+    table_id: row.table_id || "delivery",
+    table_number: row.table_number || "delivery",
+    customer_name: row.customer_name || undefined,
+    customer_phone: row.customer_phone || undefined,
+    delivery_address: row.delivery_address || undefined,
+    coordinates: typeof row.coordinates === "string" ? JSON.parse(row.coordinates) : row.coordinates,
     delivery_distance_km: Number(row.delivery_distance_km || 0),
     total_amount: Number(row.total_amount || 0),
     payment_status: row.payment_status as PaymentStatus,
     order_status: row.order_status as OrderStatus,
-    delivery_status: row.delivery_status,
-    payment_type: row.payment_type,
-    midtrans_transaction_id: row.midtrans_transaction_id,
-    snap_token: row.snap_token,
-    snap_redirect_url: row.snap_redirect_url,
+    delivery_status: row.delivery_status || "pending",
+    payment_type: row.payment_type || "qris",
+    midtrans_transaction_id: row.midtrans_transaction_id || undefined,
+    snap_token: row.snap_token || undefined,
+    snap_redirect_url: row.snap_redirect_url || undefined,
     payment_proof_url: row.payment_proof_url || undefined,
     payment_proof_uploaded_at: row.payment_proof_uploaded_at || undefined,
     courier_id: row.courier_id || undefined,
     courier_name: row.courier_name || undefined,
     courier_phone: row.courier_phone || undefined,
     whatsapp_confirmation_sent_at: row.whatsapp_confirmation_sent_at || undefined,
-    items: typeof row.items === 'string' ? JSON.parse(row.items) : (row.items || []),
+    access_token_hash: row.access_token_hash || undefined,
+    stock_reserved: Boolean(row.stock_reserved),
+    stock_restored: Boolean(row.stock_restored),
+    idempotency_key: row.idempotency_key || undefined,
+    idempotency_payload_hash: row.idempotency_payload_hash || undefined,
+    items: typeof row.items === "string" ? JSON.parse(row.items) : row.items || [],
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
 
-export async function getOrderById(orderId: string): Promise<Order | null> {
-  // 1. Check memory first
-  if (ordersStore.has(orderId)) {
-    return ordersStore.get(orderId)!;
+export class CheckoutConflictError extends Error {
+  status: number;
+  constructor(message: string, status = 409) {
+    super(message);
+    this.status = status;
   }
-
-  // 2. Check by order_number in memory
-  for (const order of ordersStore.values()) {
-    if (order.order_number === orderId) {
-      return order;
-    }
-  }
-
-  // 3. Check local disk file
-  try {
-    const diskOrders = loadOrdersFromFile();
-    const matched = diskOrders.find((o) => o.id === orderId || o.order_number === orderId);
-    if (matched) {
-      ordersStore.set(matched.id, matched);
-      return matched;
-    }
-  } catch (err) {
-    console.warn("[order-store] Disk read error:", err);
-  }
-
-  // 4. Check Neon PostgreSQL
-  try {
-    await ensureNeonTables();
-    const sql = getNeonSql();
-    if (sql) {
-      const queryPromise = sql`
-        SELECT * FROM orders 
-        WHERE id = ${orderId} OR order_number = ${orderId} 
-        LIMIT 1
-      `;
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Neon read timeout')), 5000)
-      );
-      const rows: any = await Promise.race([queryPromise, timeoutPromise]);
-      if (rows && rows.length > 0) {
-        (global as any).__neonReachable = true;
-        const neonOrder = mapNeonRowToOrder(rows[0]);
-        ordersStore.set(neonOrder.id, neonOrder);
-        persistOrderToDisk(neonOrder);
-        return neonOrder;
-      }
-    }
-  } catch (err: any) {
-    // Fall through to Firestore
-  }
-
-  // 5. Check Firestore
-  try {
-    if (hasFirestoreCredentials()) {
-      const docSnap = await adminDb!.collection("orders").doc(orderId).get();
-      if (docSnap.exists) {
-        const data = { ...docSnap.data(), id: docSnap.id } as Order;
-        ordersStore.set(orderId, data);
-        persistOrderToDisk(data);
-        return data;
-      }
-
-      // Check by order_number
-      const querySnap = await adminDb!
-        .collection("orders")
-        .where("order_number", "==", orderId)
-        .limit(1)
-        .get();
-
-      if (!querySnap.empty) {
-        const doc = querySnap.docs[0];
-        const data = { ...doc.data(), id: doc.id } as Order;
-        ordersStore.set(data.id, data);
-        persistOrderToDisk(data);
-        return data;
-      }
-    }
-  } catch (err) {
-    console.warn("[order-store] Firestore read fallback:", err);
-  }
-
-  return null;
 }
 
-export async function updateOrderPayment(
-  orderNumberOrId: string,
-  paymentStatus: PaymentStatus,
-  paymentType: string = "qris",
-  transactionId?: string
-): Promise<Order | null> {
-  let matchedOrder: Order | null = null;
-  let targetId = orderNumberOrId;
+export interface CreateOrderWithStockParams {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string;
+  address: string;
+  coordinates: { lat: number; lng: number };
+  deliveryDistanceKm: number;
+  paymentType: "qris" | "cod";
+  requestedItems: Array<{ productId: string; qty: number }>;
+  accessTokenHash: string;
+  idempotencyKey?: string;
+  idempotencyPayloadHash?: string;
+}
 
-  // Find in memory
-  if (ordersStore.has(orderNumberOrId)) {
-    matchedOrder = ordersStore.get(orderNumberOrId)!;
-    targetId = matchedOrder.id;
-  } else {
-    for (const [id, order] of ordersStore.entries()) {
-      if (order.order_number === orderNumberOrId || order.id === orderNumberOrId) {
-        matchedOrder = order;
-        targetId = id;
-        break;
-      }
+function assertIdempotencyPayloadMatches(
+  existing: Order,
+  incomingHash?: string
+): void {
+  if (!existing.idempotency_payload_hash || !incomingHash) return;
+  const a = Buffer.from(existing.idempotency_payload_hash, "utf8");
+  const b = Buffer.from(incomingHash, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    throw new CheckoutConflictError(
+      "Idempotency-Key sudah digunakan untuk data pesanan yang berbeda.",
+      409
+    );
+  }
+}
+
+const devIdempotencyLocks = new Map<string, Promise<{ order: Order; replayed: boolean }>>();
+
+/**
+ * Atomically verifies product availability & stock, reserves stock with row locks,
+ * recalculates prices from the authoritative catalog, and inserts the order.
+ * Supports idempotencyKey so retries / double-clicks return the same order without double-charging stock.
+ */
+export async function createOrderWithStockReservation(
+  params: CreateOrderWithStockParams
+): Promise<{ order: Order; replayed: boolean }> {
+  const {
+    id,
+    orderNumber,
+    customerName,
+    customerPhone,
+    address,
+    coordinates,
+    deliveryDistanceKm,
+    paymentType,
+    requestedItems,
+    accessTokenHash,
+    idempotencyKey,
+    idempotencyPayloadHash,
+  } = params;
+
+  const mergedQty = new Map<string, number>();
+  for (const item of requestedItems) {
+    mergedQty.set(item.productId, (mergedQty.get(item.productId) || 0) + item.qty);
+  }
+  const sortedProductIds = Array.from(mergedQty.keys()).sort();
+
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
     }
-  }
 
-  // Find in disk if still not found
-  if (!matchedOrder) {
-    const diskOrders = loadOrdersFromFile();
-    const diskMatch = diskOrders.find((o) => o.id === orderNumberOrId || o.order_number === orderNumberOrId);
-    if (diskMatch) {
-      matchedOrder = diskMatch;
-      targetId = diskMatch.id;
-    }
-  }
-
-  const now = new Date().toISOString();
-  const nextOrderStatus: OrderStatus = paymentStatus === "settlement" ? "received" : (matchedOrder?.order_status || "received");
-
-  if (matchedOrder) {
-    const updated: Order = {
-      ...matchedOrder,
-      payment_status: paymentStatus,
-      order_status: nextOrderStatus,
-      payment_type: paymentType,
-      midtrans_transaction_id: transactionId || matchedOrder.midtrans_transaction_id,
-      updated_at: now,
-    };
-    ordersStore.set(targetId, updated);
-    persistOrderToDisk(updated);
-    matchedOrder = updated;
-  }
-
-  // Update Firestore
-  try {
-    if (hasFirestoreCredentials()) {
-      const ordersRef = adminDb!.collection("orders");
-      const updatePayload: any = {
-        payment_status: paymentStatus,
-        order_status: nextOrderStatus,
-        payment_type: paymentType,
-        midtrans_transaction_id: transactionId || "",
-        payment_proof_url: matchedOrder?.payment_proof_url || null,
-        payment_proof_uploaded_at: matchedOrder?.payment_proof_uploaded_at || null,
-        updated_at: now,
-      };
-
-      const docSnap = await ordersRef.doc(targetId).get();
-      if (docSnap.exists) {
-        await ordersRef.doc(targetId).update(updatePayload);
-      } else {
-        const querySnap = await ordersRef.where("order_number", "==", orderNumberOrId).limit(1).get();
-        if (!querySnap.empty) {
-          await ordersRef.doc(querySnap.docs[0].id).update(updatePayload);
+    const executeDevCreate = async (): Promise<{ order: Order; replayed: boolean }> => {
+      if (idempotencyKey) {
+        const existingOrders = loadOrdersFromFile();
+        const replay = existingOrders.find((o) => o.idempotency_key === idempotencyKey);
+        if (replay) {
+          assertIdempotencyPayloadMatches(replay, idempotencyPayloadHash);
+          return { order: replay, replayed: true };
         }
       }
-    }
-  } catch (err) {
-    console.warn("[order-store] Firestore payment update error:", err);
-  }
 
-  // Await Sync to Neon
-  if (matchedOrder) {
-    try {
-      await saveOrderToNeon(matchedOrder);
-    } catch (e) {
-      console.warn("[order-store] Neon payment sync note:", e);
-    }
-  }
+      const products = loadDevProductsFromFile();
+      const productMap = new Map(products.map((p) => [p.id, { ...p }]));
+      const orderItems: OrderItem[] = [];
 
-  return matchedOrder;
-}
+      for (const pid of sortedProductIds) {
+        const prod = productMap.get(pid);
+        const qty = mergedQty.get(pid)!;
+        if (!prod || prod.is_available === false || !Number.isFinite(prod.price) || prod.price <= 0) {
+          throw new CheckoutConflictError(`Produk '${pid}' tidak tersedia.`);
+        }
+        const stock = Number(prod.stock_qty ?? 0);
+        if (stock < qty) {
+          throw new CheckoutConflictError(`Stok '${prod.name}' tidak mencukupi (tersisa ${stock}).`);
+        }
+        prod.stock_qty = stock - qty;
+        if (prod.stock_qty <= 0) prod.is_available = false;
+        productMap.set(pid, prod);
 
-export async function updateOrderStatus(
-  orderId: string,
-  newStatus: OrderStatus
-): Promise<Order | null> {
-  const order = await getOrderById(orderId);
-  if (!order) return null;
+        orderItems.push({
+          menu_id: prod.id,
+          name: prod.name,
+          price: Number(prod.price),
+          qty,
+          selected_modifiers: [],
+          subtotal: Number(prod.price) * qty,
+        });
+      }
 
-  const now = new Date().toISOString();
-  const updated: Order = {
-    ...order,
-    order_status: newStatus,
-    updated_at: now,
-  };
+      saveDevProductsToFile(Array.from(productMap.values()));
 
-  ordersStore.set(order.id, updated);
-  persistOrderToDisk(updated);
-
-  // Await Sync to Neon
-  try {
-    const sql = getNeonSql();
-    if (sql && global.__neonReachable !== false) {
-      await sql`UPDATE orders SET order_status = ${newStatus}, updated_at = ${now} WHERE id = ${order.id} OR order_number = ${order.id}`;
-    }
-  } catch (e: any) {
-    console.warn("[order-store] Neon order status sync note:", e?.message);
-  }
-
-  try {
-    if (hasFirestoreCredentials()) {
-      await adminDb!.collection("orders").doc(order.id).update({
-        order_status: newStatus,
+      const totalAmount = orderItems.reduce((sum, i) => sum + i.subtotal, 0);
+      const now = new Date().toISOString();
+      const order: Order = {
+        id,
+        order_number: orderNumber,
+        table_id: "delivery",
+        table_number: "delivery",
+        customer_name: customerName,
+        customer_phone: customerPhone,
+        delivery_address: address,
+        coordinates,
+        delivery_distance_km: deliveryDistanceKm,
+        items: orderItems,
+        total_amount: totalAmount,
+        payment_status: "pending",
+        order_status: "received",
+        delivery_status: "pending",
+        payment_type: paymentType,
+        access_token_hash: accessTokenHash,
+        stock_reserved: true,
+        stock_restored: false,
+        idempotency_key: idempotencyKey,
+        idempotency_payload_hash: idempotencyPayloadHash,
+        created_at: now,
         updated_at: now,
+      };
+      persistDevOrderToDisk(order);
+      return { order, replayed: false };
+    };
+
+    if (idempotencyKey) {
+      const inflight = devIdempotencyLocks.get(idempotencyKey);
+      if (inflight) {
+        const res = await inflight;
+        return { order: res.order, replayed: true };
+      }
+      const promise = executeDevCreate().finally(() => {
+        devIdempotencyLocks.delete(idempotencyKey);
+      });
+      devIdempotencyLocks.set(idempotencyKey, promise);
+      return promise;
+    }
+
+    return executeDevCreate();
+  }
+
+  return withPgTransaction(async (client) => {
+    if (idempotencyKey) {
+      // Serialize concurrent requests sharing the same idempotencyKey
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [idempotencyKey]);
+      const existingRes = await client.query(
+        `SELECT * FROM orders WHERE idempotency_key = $1 LIMIT 1`,
+        [idempotencyKey]
+      );
+      if (existingRes.rows.length > 0) {
+        const existingOrder = mapNeonRowToOrder(existingRes.rows[0]);
+        assertIdempotencyPayloadMatches(existingOrder, idempotencyPayloadHash);
+        return { order: existingOrder, replayed: true };
+      }
+    }
+
+    const productRes = await client.query<{
+      id: string;
+      name: string;
+      price: string | number;
+      is_available: boolean;
+      stock_qty: number | null;
+    }>(
+      `SELECT id, name, price, is_available, stock_qty
+       FROM products
+       WHERE id = ANY($1::varchar[])
+       ORDER BY id
+       FOR UPDATE`,
+      [sortedProductIds]
+    );
+
+    const productMap = new Map(productRes.rows.map((r) => [r.id, r]));
+    const orderItems: OrderItem[] = [];
+
+    for (const pid of sortedProductIds) {
+      const prod = productMap.get(pid);
+      const qty = mergedQty.get(pid)!;
+      if (!prod || prod.is_available === false) {
+        throw new CheckoutConflictError(`Produk '${pid}' tidak tersedia.`);
+      }
+      const unitPrice = Number(prod.price);
+      if (!Number.isSafeInteger(unitPrice) || unitPrice <= 0) {
+        throw new CheckoutConflictError(`Harga produk '${prod.name}' tidak valid.`);
+      }
+      const currentStock = Number(prod.stock_qty ?? 0);
+      if (currentStock < qty) {
+        throw new CheckoutConflictError(
+          `Stok '${prod.name}' tidak mencukupi (tersisa ${currentStock}, diminta ${qty}).`
+        );
+      }
+
+      await client.query(
+        `UPDATE products
+         SET stock_qty = stock_qty - $1,
+             is_available = CASE WHEN stock_qty - $1 <= 0 THEN false ELSE is_available END,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [qty, pid]
+      );
+
+      orderItems.push({
+        menu_id: prod.id,
+        name: prod.name,
+        price: unitPrice,
+        qty,
+        selected_modifiers: [],
+        subtotal: unitPrice * qty,
       });
     }
-  } catch (err) {
-    console.warn("[order-store] Firestore status update error:", err);
-  }
 
-  return updated;
+    const totalAmount = orderItems.reduce((sum, item) => sum + item.subtotal, 0);
+    const now = new Date().toISOString();
+
+    const insertRes = await client.query(
+      `INSERT INTO orders (
+        id, order_number, table_id, table_number,
+        customer_name, customer_phone, delivery_address, coordinates,
+        delivery_distance_km, total_amount, payment_status, order_status,
+        delivery_status, payment_type, items, access_token_hash,
+        stock_reserved, stock_restored, idempotency_key, idempotency_payload_hash,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2, 'delivery', 'delivery',
+        $3, $4, $5, $6::jsonb,
+        $7, $8, 'pending', 'received',
+        'pending', $9, $10::jsonb, $11,
+        true, false, $12, $13,
+        $14, $14
+      )
+      RETURNING *`,
+      [
+        id,
+        orderNumber,
+        customerName,
+        customerPhone,
+        address,
+        JSON.stringify(coordinates),
+        deliveryDistanceKm,
+        totalAmount,
+        paymentType,
+        JSON.stringify(orderItems),
+        accessTokenHash,
+        idempotencyKey || null,
+        idempotencyPayloadHash || null,
+        now,
+      ]
+    );
+
+    return { order: mapNeonRowToOrder(insertRes.rows[0]), replayed: false };
+  });
 }
 
-export async function updateOrderDeliveryStatus(
-  orderId: string,
-  deliveryStatus: NonNullable<Order["delivery_status"]>,
-  courierInfo?: { courier_id?: string; courier_name?: string; courier_phone?: string }
-): Promise<Order | null> {
-  const order = await getOrderById(orderId);
-  if (!order) return null;
-  const updated: Order = {
-    ...order,
-    delivery_status: deliveryStatus,
-    courier_id: courierInfo?.courier_id !== undefined ? courierInfo.courier_id : order.courier_id,
-    courier_name: courierInfo?.courier_name !== undefined ? courierInfo.courier_name : order.courier_name,
-    courier_phone: courierInfo?.courier_phone !== undefined ? courierInfo.courier_phone : order.courier_phone,
-    updated_at: new Date().toISOString(),
-  };
-  ordersStore.set(order.id, updated);
-  persistOrderToDisk(updated);
-
-  // Await Sync to Neon
-  try {
-    const sql = getNeonSql();
-    if (sql && global.__neonReachable !== false) {
-      await sql`
-        UPDATE orders 
-        SET delivery_status = ${deliveryStatus}, 
-            courier_id = ${updated.courier_id || null},
-            courier_name = ${updated.courier_name || null},
-            courier_phone = ${updated.courier_phone || null},
-            updated_at = ${updated.updated_at} 
-        WHERE id = ${order.id} OR order_number = ${order.id}
-      `;
+export async function getOrderById(orderId: string): Promise<Order | null> {
+  const sql = getNeonSql();
+  if (sql) {
+    const rows = (await sql`
+      SELECT * FROM orders
+      WHERE id = ${orderId} OR order_number = ${orderId}
+      LIMIT 1
+    `) as unknown[];
+    if (rows && rows.length > 0) {
+      return mapNeonRowToOrder(rows[0]);
     }
-  } catch (e: any) {
-    console.warn("[order-store] Neon delivery status sync note:", e?.message);
+    return null;
   }
 
-  if (hasFirestoreCredentials()) {
-    await adminDb!.collection("orders").doc(order.id).update({
-      delivery_status: deliveryStatus,
-      ...(courierInfo?.courier_id ? { courier_id: courierInfo.courier_id } : {}),
-      ...(courierInfo?.courier_name ? { courier_name: courierInfo.courier_name } : {}),
-      ...(courierInfo?.courier_phone ? { courier_phone: courierInfo.courier_phone } : {}),
-      updated_at: updated.updated_at,
-    });
+  if (isProduction()) {
+    throw new Error("Database tidak tersedia di lingkungan produksi.");
   }
-  return updated;
+
+  const diskOrders = loadOrdersFromFile();
+  return diskOrders.find((o) => o.id === orderId || o.order_number === orderId) || null;
 }
 
-export async function markWhatsAppConfirmationSent(orderId: string, sentAt: string) {
-  const order = await getOrderById(orderId);
-  if (order) {
-    const updated = { ...order, whatsapp_confirmation_sent_at: sentAt };
-    ordersStore.set(orderId, updated);
-    persistOrderToDisk(updated);
+export async function getAllOrdersAdmin(): Promise<Order[]> {
+  const sql = getNeonSql();
+  if (sql) {
+    const rows = (await sql`
+      SELECT * FROM orders
+      ORDER BY created_at DESC
+      LIMIT 500
+    `) as unknown[];
+    return Array.isArray(rows) ? rows.map(mapNeonRowToOrder) : [];
   }
-  if (hasFirestoreCredentials()) await adminDb!.collection("orders").doc(orderId).update({ whatsapp_confirmation_sent_at: sentAt });
+
+  if (isProduction()) {
+    throw new Error("Database tidak tersedia di lingkungan produksi.");
+  }
+
+  const diskOrders = loadOrdersFromFile();
+  diskOrders.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  return diskOrders;
 }
 
 export async function getAllKitchenOrders(): Promise<Order[]> {
@@ -521,266 +454,756 @@ export async function getAllKitchenOrders(): Promise<Order[]> {
   return all.filter((o) => o.payment_status === "settlement");
 }
 
-export async function getAllOrdersAdmin(): Promise<Order[]> {
-  const result: Order[] = [];
-
-  // Start with disk orders immediately (always fast)
-  const diskOrders = loadOrdersFromFile();
-  for (const order of diskOrders) {
-    result.push(order);
+export async function updateOrderAccessTokenHash(
+  orderId: string,
+  tokenHash: string
+): Promise<void> {
+  const sql = getNeonSql();
+  if (sql) {
+    await sql`
+      UPDATE orders
+      SET access_token_hash = ${tokenHash}, updated_at = NOW()
+      WHERE id = ${orderId} OR order_number = ${orderId}
+    `;
+    return;
   }
 
-  // Merge in-memory orders
-  for (const order of ordersStore.values()) {
-    if (!result.some((o) => o.id === order.id)) {
-      result.push(order);
+  if (!isProduction()) {
+    const order = await getOrderById(orderId);
+    if (order) {
+      persistDevOrderToDisk({ ...order, access_token_hash: tokenHash, updated_at: new Date().toISOString() });
     }
   }
-
-  // Try Neon DB asynchronously
-  try {
-    await ensureNeonTables();
-    const sql = getNeonSql();
-    if (sql) {
-      const neonPromise = sql`SELECT * FROM orders ORDER BY created_at DESC LIMIT 150`;
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Neon query timeout')), 5000)
-      );
-      const rows: any = await Promise.race([neonPromise, timeoutPromise]);
-      if (Array.isArray(rows)) {
-        // Mark as reachable
-        (global as any).__neonReachable = true;
-        for (const row of rows) {
-          const neonOrder = mapNeonRowToOrder(row);
-          if (!result.some((o) => o.id === neonOrder.id)) {
-            result.push(neonOrder);
-          } else {
-            // Neon is authoritative for the full record — replace
-            const idx = result.findIndex((o) => o.id === neonOrder.id);
-            if (idx >= 0) result[idx] = neonOrder;
-          }
-        }
-      }
-    }
-  } catch (err: any) {
-    console.warn("[order-store] Neon admin query fallback:", err?.message);
-  }
-
-  // Try Firestore
-  try {
-    if (hasFirestoreCredentials()) {
-      const snap = await adminDb!.collection("orders").get();
-      snap.forEach((doc) => {
-        const d = { ...doc.data(), id: doc.id } as Order;
-        if (!result.some((o) => o.id === d.id)) {
-          result.push(d);
-        }
-      });
-    }
-  } catch (err) {
-    console.warn("[order-store] Firestore admin query error:", err);
-  }
-
-  // Merge disk orders
-  const diskOrders2 = loadOrdersFromFile();
-  for (const order of diskOrders2) {
-    if (!result.some((o) => o.id === order.id)) {
-      result.push(order);
-    }
-  }
-
-  // Merge in-memory orders
-  for (const order of ordersStore.values()) {
-    if (!result.some((o) => o.id === order.id)) {
-      result.push(order);
-    }
-  }
-
-  // Sort descending by created_at
-  result.sort((a, b) => {
-    const timeA = new Date(a.created_at || 0).getTime();
-    const timeB = new Date(b.created_at || 0).getTime();
-    return timeB - timeA;
-  });
-
-  return result;
 }
 
-export async function cancelOrder(orderId: string, reason: string = "Dibatalkan"): Promise<Order | null> {
-  const order = await getOrderById(orderId);
-  if (!order) return null;
+export async function updateOrderPayment(
+  orderNumberOrId: string,
+  paymentStatus: PaymentStatus,
+  paymentType?: string,
+  transactionId?: string
+): Promise<Order | null> {
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
+    }
+    const existing = await getOrderById(orderNumberOrId);
+    if (!existing) return null;
+    const check = validatePaymentTransition(existing.payment_status, paymentStatus);
+    if (!check.ok) throw new CheckoutConflictError(check.error, 409);
 
-  const now = new Date().toISOString();
-  const updated: Order = {
-    ...order,
-    payment_status: "failed",
-    delivery_status: "failed_attempt",
-    order_status: "completed",
-    updated_at: now,
+    const now = new Date().toISOString();
+    const updated: Order = {
+      ...existing,
+      payment_status: paymentStatus,
+      order_status: paymentStatus === "settlement" ? existing.order_status || "received" : existing.order_status,
+      payment_type: paymentType || existing.payment_type || "qris",
+      midtrans_transaction_id: transactionId || existing.midtrans_transaction_id,
+      updated_at: now,
+    };
+    persistDevOrderToDisk(updated);
+    return updated;
+  }
+
+  return withPgTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT * FROM orders WHERE id = $1 OR order_number = $1 FOR UPDATE`,
+      [orderNumberOrId]
+    );
+    if (res.rows.length === 0) return null;
+
+    const existing = mapNeonRowToOrder(res.rows[0]);
+    const check = validatePaymentTransition(existing.payment_status, paymentStatus);
+    if (!check.ok) {
+      throw new CheckoutConflictError(check.error, 409);
+    }
+
+    const now = new Date().toISOString();
+    const resolvedType = paymentType || existing.payment_type || "qris";
+    const nextOrderStatus: OrderStatus =
+      paymentStatus === "settlement" ? existing.order_status || "received" : existing.order_status;
+
+    const updateRes = await client.query(
+      `UPDATE orders
+       SET payment_status = $1,
+           order_status = $2,
+           payment_type = $3,
+           midtrans_transaction_id = $4,
+           updated_at = $5
+       WHERE id = $6
+       RETURNING *`,
+      [
+        paymentStatus,
+        nextOrderStatus,
+        resolvedType,
+        transactionId || existing.midtrans_transaction_id || null,
+        now,
+        existing.id,
+      ]
+    );
+    return mapNeonRowToOrder(updateRes.rows[0]);
+  });
+}
+
+export async function updateOrderStatusAndDelivery(
+  orderId: string,
+  opts: {
+    delivery_status?: DeliveryStatus;
+    order_status?: OrderStatus;
+    courierInfo?: { courier_id?: string; courier_name?: string; courier_phone?: string };
+  }
+): Promise<Order | null> {
+  const applyStatusUpdate = (existing: Order) => {
+    let nextDelivery: DeliveryStatus = existing.delivery_status || "pending";
+    let nextOrder: OrderStatus = existing.order_status || "received";
+
+    if (opts.delivery_status) {
+      const check = validateDeliveryTransition(existing, opts.delivery_status);
+      if (!check.ok) throw new CheckoutConflictError(check.error, 409);
+      nextDelivery = opts.delivery_status;
+      nextOrder = mapDeliveryToOrderStatus(opts.delivery_status) || nextOrder;
+    } else if (opts.order_status) {
+      const mappedDelivery = mapOrderToDeliveryStatus(opts.order_status);
+      const check = validateDeliveryTransition(existing, mappedDelivery);
+      if (!check.ok) throw new CheckoutConflictError(check.error, 409);
+      nextOrder = opts.order_status;
+      nextDelivery = mappedDelivery;
+    }
+
+    const courierId =
+      opts.courierInfo?.courier_id !== undefined ? opts.courierInfo.courier_id : existing.courier_id;
+    const courierName =
+      opts.courierInfo?.courier_name !== undefined ? opts.courierInfo.courier_name : existing.courier_name;
+    const courierPhone =
+      opts.courierInfo?.courier_phone !== undefined ? opts.courierInfo.courier_phone : existing.courier_phone;
+
+    return { nextDelivery, nextOrder, courierId, courierName, courierPhone };
   };
 
-  ordersStore.set(order.id, updated);
-  persistOrderToDisk(updated);
-
-  try {
-    const sql = getNeonSql();
-    if (sql && global.__neonReachable !== false) {
-      await sql`
-        UPDATE orders 
-        SET payment_status = 'failed',
-            delivery_status = 'failed_attempt',
-            updated_at = ${now}
-        WHERE id = ${order.id} OR order_number = ${order.id}
-      `;
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
     }
-  } catch (err) {
-    console.warn("[order-store] Neon cancel order error:", err);
+    const existing = await getOrderById(orderId);
+    if (!existing) return null;
+    const next = applyStatusUpdate(existing);
+    const updated: Order = {
+      ...existing,
+      delivery_status: next.nextDelivery,
+      order_status: next.nextOrder,
+      courier_id: next.courierId,
+      courier_name: next.courierName,
+      courier_phone: next.courierPhone,
+      updated_at: new Date().toISOString(),
+    };
+    persistDevOrderToDisk(updated);
+    return updated;
   }
 
-  try {
-    if (hasFirestoreCredentials()) {
-      await adminDb!.collection("orders").doc(order.id).update({
-        payment_status: "failed",
-        delivery_status: "failed_attempt",
-        order_status: "completed",
-        updated_at: now,
-      });
+  return withPgTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT * FROM orders WHERE id = $1 OR order_number = $1 FOR UPDATE`,
+      [orderId]
+    );
+    if (res.rows.length === 0) return null;
+
+    const existing = mapNeonRowToOrder(res.rows[0]);
+    const next = applyStatusUpdate(existing);
+    const now = new Date().toISOString();
+
+    const updateRes = await client.query(
+      `UPDATE orders
+       SET delivery_status = $1,
+           order_status = $2,
+           courier_id = $3,
+           courier_name = $4,
+           courier_phone = $5,
+           updated_at = $6
+       WHERE id = $7
+       RETURNING *`,
+      [
+        next.nextDelivery,
+        next.nextOrder,
+        next.courierId || null,
+        next.courierName || null,
+        next.courierPhone || null,
+        now,
+        existing.id,
+      ]
+    );
+    return mapNeonRowToOrder(updateRes.rows[0]);
+  });
+}
+
+function restoreDevOrderStock(order: Order): boolean {
+  if (!order.stock_reserved || order.stock_restored || !Array.isArray(order.items)) {
+    return false;
+  }
+  const products = loadDevProductsFromFile();
+  const productMap = new Map(products.map((p) => [p.id, { ...p }]));
+  for (const item of order.items) {
+    if (item.menu_id && Number.isInteger(item.qty) && item.qty > 0) {
+      const prod = productMap.get(item.menu_id);
+      if (prod) {
+        prod.stock_qty = Number(prod.stock_qty ?? 0) + item.qty;
+        prod.is_available = true;
+        productMap.set(item.menu_id, prod);
+      }
     }
-  } catch (err) {
-    console.warn("[order-store] Firestore cancel order error:", err);
+  }
+  saveDevProductsToFile(Array.from(productMap.values()));
+  return true;
+}
+
+export async function cancelOrder(orderId: string, _reason = "Dibatalkan"): Promise<Order | null> {
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
+    }
+    const existing = await getOrderById(orderId);
+    if (!existing) return null;
+    const check = validateCancellation(existing);
+    if (!check.ok) {
+      throw new CheckoutConflictError(check.error, 409);
+    }
+    const restored = restoreDevOrderStock(existing);
+    const updated: Order = {
+      ...existing,
+      payment_status: "failed",
+      delivery_status: "failed_attempt",
+      order_status: "completed",
+      stock_restored: existing.stock_restored || restored,
+      updated_at: new Date().toISOString(),
+    };
+    persistDevOrderToDisk(updated);
+    return updated;
   }
 
-  return updated;
+  return withPgTransaction(async (client) => {
+    const orderRes = await client.query(
+      `SELECT * FROM orders WHERE id = $1 OR order_number = $1 FOR UPDATE`,
+      [orderId]
+    );
+    if (orderRes.rows.length === 0) return null;
+
+    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    const check = validateCancellation(existing);
+    if (!check.ok) {
+      throw new CheckoutConflictError(check.error, 409);
+    }
+
+    let didRestore = false;
+    // Restore stock ONLY for orders that actually reserved stock and have not yet restored it
+    if (existing.stock_reserved === true && !existing.stock_restored && Array.isArray(existing.items)) {
+      const qtyByProduct = new Map<string, number>();
+      for (const item of existing.items) {
+        if (item.menu_id && Number.isInteger(item.qty) && item.qty > 0) {
+          qtyByProduct.set(item.menu_id, (qtyByProduct.get(item.menu_id) || 0) + item.qty);
+        }
+      }
+      const sortedIds = Array.from(qtyByProduct.keys()).sort();
+      for (const pid of sortedIds) {
+        await client.query(
+          `UPDATE products
+           SET stock_qty = stock_qty + $1,
+               is_available = true,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [qtyByProduct.get(pid)!, pid]
+        );
+      }
+      didRestore = true;
+    }
+
+    const updateRes = await client.query(
+      `UPDATE orders
+       SET payment_status = 'failed',
+           delivery_status = 'failed_attempt',
+           stock_restored = $1,
+           updated_at = NOW()
+       WHERE id = $2
+       RETURNING *`,
+      [Boolean(existing.stock_restored || didRestore), existing.id]
+    );
+
+    return mapNeonRowToOrder(updateRes.rows[0]);
+  });
 }
 
 export async function deleteOrder(orderId: string): Promise<boolean> {
-  let found = false;
-  
-  // 1. Memory
-  if (ordersStore.has(orderId)) {
-    ordersStore.delete(orderId);
-    found = true;
-  } else {
-    for (const [id, order] of ordersStore.entries()) {
-      if (order.id === orderId || order.order_number === orderId) {
-        ordersStore.delete(id);
-        found = true;
-        break;
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
+    }
+    const diskOrders = loadOrdersFromFile();
+    const target = diskOrders.find((o) => o.id === orderId || o.order_number === orderId);
+    if (!target) return false;
+    if (target.payment_status !== "failed") {
+      restoreDevOrderStock(target);
+    }
+    saveOrdersToFile(diskOrders.filter((o) => o.id !== target.id));
+    return true;
+  }
+
+  return withPgTransaction(async (client) => {
+    const orderRes = await client.query(
+      `SELECT * FROM orders WHERE id = $1 OR order_number = $1 FOR UPDATE`,
+      [orderId]
+    );
+    if (orderRes.rows.length === 0) return false;
+
+    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+
+    // If order reserved stock and has not been cancelled/restored yet, restore stock once atomically
+    if (
+      existing.stock_reserved === true &&
+      !existing.stock_restored &&
+      existing.payment_status !== "failed" &&
+      Array.isArray(existing.items)
+    ) {
+      const qtyByProduct = new Map<string, number>();
+      for (const item of existing.items) {
+        if (item.menu_id && Number.isInteger(item.qty) && item.qty > 0) {
+          qtyByProduct.set(item.menu_id, (qtyByProduct.get(item.menu_id) || 0) + item.qty);
+        }
       }
+      const sortedIds = Array.from(qtyByProduct.keys()).sort();
+      for (const pid of sortedIds) {
+        await client.query(
+          `UPDATE products
+           SET stock_qty = stock_qty + $1,
+               is_available = true,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [qtyByProduct.get(pid)!, pid]
+        );
+      }
+    }
+
+    await client.query(`DELETE FROM orders WHERE id = $1`, [existing.id]);
+    return true;
+  });
+}
+
+export async function restoreCancelledOrder(orderId: string): Promise<Order | null> {
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
+    }
+    const existing = await getOrderById(orderId);
+    if (!existing) return null;
+    if (existing.payment_status !== "failed") {
+      throw new CheckoutConflictError("Hanya pesanan yang dibatalkan yang dapat dipulihkan.", 409);
+    }
+
+    if ((!existing.stock_reserved || existing.stock_restored) && Array.isArray(existing.items)) {
+      const products = loadDevProductsFromFile();
+      const productMap = new Map(products.map((p) => [p.id, { ...p }]));
+      for (const item of existing.items) {
+        if (!item.menu_id || !Number.isInteger(item.qty) || item.qty <= 0) continue;
+        const prod = productMap.get(item.menu_id);
+        const currentStock = Number(prod?.stock_qty ?? 0);
+        if (!prod || prod.is_available === false || currentStock < item.qty) {
+          throw new CheckoutConflictError(
+            `Stok '${prod?.name || item.name || item.menu_id}' tidak mencukupi untuk memulihkan pesanan.`,
+            409
+          );
+        }
+        prod.stock_qty = currentStock - item.qty;
+        if (prod.stock_qty <= 0) prod.is_available = false;
+        productMap.set(item.menu_id, prod);
+      }
+      saveDevProductsToFile(Array.from(productMap.values()));
+    }
+
+    const updated: Order = {
+      ...existing,
+      payment_status: "pending",
+      delivery_status: "pending",
+      order_status: "received",
+      stock_reserved: true,
+      stock_restored: false,
+      updated_at: new Date().toISOString(),
+    };
+    persistDevOrderToDisk(updated);
+    return updated;
+  }
+
+  return withPgTransaction(async (client) => {
+    const orderRes = await client.query(
+      `SELECT * FROM orders WHERE id = $1 OR order_number = $1 FOR UPDATE`,
+      [orderId]
+    );
+    if (orderRes.rows.length === 0) return null;
+
+    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    if (existing.payment_status !== "failed") {
+      throw new CheckoutConflictError("Hanya pesanan yang dibatalkan yang dapat dipulihkan.", 409);
+    }
+
+    if ((!existing.stock_reserved || existing.stock_restored) && Array.isArray(existing.items)) {
+      const qtyByProduct = new Map<string, number>();
+      for (const item of existing.items) {
+        if (item.menu_id && Number.isInteger(item.qty) && item.qty > 0) {
+          qtyByProduct.set(item.menu_id, (qtyByProduct.get(item.menu_id) || 0) + item.qty);
+        }
+      }
+      const sortedIds = Array.from(qtyByProduct.keys()).sort();
+      if (sortedIds.length > 0) {
+        const prodRes = await client.query<{
+          id: string;
+          name: string;
+          is_available: boolean;
+          stock_qty: number | null;
+        }>(
+          `SELECT id, name, is_available, stock_qty
+           FROM products
+           WHERE id = ANY($1::varchar[])
+           ORDER BY id
+           FOR UPDATE`,
+          [sortedIds]
+        );
+        const prodMap = new Map(prodRes.rows.map((r) => [r.id, r]));
+        for (const pid of sortedIds) {
+          const qty = qtyByProduct.get(pid)!;
+          const prod = prodMap.get(pid);
+          const currentStock = Number(prod?.stock_qty ?? 0);
+          if (!prod || prod.is_available === false || currentStock < qty) {
+            throw new CheckoutConflictError(
+              `Stok '${prod?.name || pid}' tidak mencukupi untuk memulihkan pesanan (tersisa ${currentStock}, butuh ${qty}).`,
+              409
+            );
+          }
+          await client.query(
+            `UPDATE products
+             SET stock_qty = stock_qty - $1,
+                 is_available = CASE WHEN stock_qty - $1 <= 0 THEN false ELSE is_available END,
+                 updated_at = NOW()
+             WHERE id = $2`,
+            [qty, pid]
+          );
+        }
+      }
+    }
+
+    const updateRes = await client.query(
+      `UPDATE orders
+       SET payment_status = 'pending',
+           delivery_status = 'pending',
+           order_status = 'received',
+           stock_reserved = true,
+           stock_restored = false,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [existing.id]
+    );
+    return mapNeonRowToOrder(updateRes.rows[0]);
+  });
+}
+
+export async function updateOrderDetailsWithStockAdjustment(
+  orderId: string,
+  updates: {
+    customer_name?: string;
+    customer_phone?: string;
+    delivery_address?: string;
+    items?: Array<{ productId: string; qty: number }>;
+  },
+  opts?: { requirePending?: boolean; minItems?: number }
+): Promise<Order | null> {
+  const minItems = opts?.minItems ?? 1;
+
+  const validateEditableOrder = (existing: Order) => {
+    if (existing.payment_status === "failed" || existing.payment_status === "expire") {
+      throw new CheckoutConflictError("Pesanan yang dibatalkan atau kedaluwarsa tidak dapat diubah.", 409);
+    }
+    if (existing.delivery_status === "delivered") {
+      throw new CheckoutConflictError("Pesanan yang sudah terkirim tidak dapat diubah.", 409);
+    }
+    if (
+      opts?.requirePending &&
+      (existing.payment_status !== "pending" || (existing.delivery_status || "pending") !== "pending")
+    ) {
+      throw new CheckoutConflictError(
+        "Pesanan hanya dapat diubah sebelum pembayaran lunas dan sebelum diproses kurir.",
+        409
+      );
+    }
+  };
+
+  let mergedNewQty: Map<string, number> | null = null;
+  if (updates.items !== undefined) {
+    mergedNewQty = new Map<string, number>();
+    for (const item of updates.items) {
+      if (!item.productId || !Number.isSafeInteger(item.qty) || item.qty <= 0 || item.qty > 99) {
+        throw new CheckoutConflictError("Jumlah item tidak valid (1-99).", 400);
+      }
+      mergedNewQty.set(item.productId, (mergedNewQty.get(item.productId) || 0) + item.qty);
+    }
+    const totalQty = Array.from(mergedNewQty.values()).reduce((a, b) => a + b, 0);
+    if (totalQty < minItems) {
+      throw new CheckoutConflictError(`Minimum pembelian ${minItems} item.`, 400);
+    }
+    if (totalQty > 200) {
+      throw new CheckoutConflictError("Maksimum pembelian 200 item per pesanan.", 400);
     }
   }
 
-  // 2. Disk
-  try {
-    const diskOrders = loadOrdersFromFile();
-    const filtered = diskOrders.filter(o => o.id !== orderId && o.order_number !== orderId);
-    if (filtered.length !== diskOrders.length) {
-      saveOrdersToFile(filtered);
-      found = true;
+  const sql = getNeonSql();
+  if (!sql) {
+    if (isProduction()) {
+      throw new Error("Database tidak tersedia di lingkungan produksi.");
     }
-  } catch (err) {}
+    const existing = await getOrderById(orderId);
+    if (!existing) return null;
+    validateEditableOrder(existing);
 
-  // 3. Neon
-  try {
-    const sql = getNeonSql();
-    if (sql) {
-      await sql`DELETE FROM orders WHERE id = ${orderId} OR order_number = ${orderId}`;
-      found = true;
+    let nextItems = existing.items;
+    let nextTotal = existing.total_amount;
+
+    if (mergedNewQty) {
+      const oldQtyByProduct = new Map<string, number>();
+      for (const item of existing.items || []) {
+        if (item.menu_id && Number.isInteger(item.qty) && item.qty > 0) {
+          oldQtyByProduct.set(item.menu_id, (oldQtyByProduct.get(item.menu_id) || 0) + item.qty);
+        }
+      }
+      const allIds = Array.from(new Set([...oldQtyByProduct.keys(), ...mergedNewQty.keys()])).sort();
+      const products = loadDevProductsFromFile();
+      const productMap = new Map(products.map((p) => [p.id, { ...p }]));
+      const rebuiltItems: OrderItem[] = [];
+
+      for (const pid of allIds) {
+        const oldQty = oldQtyByProduct.get(pid) || 0;
+        const newQty = mergedNewQty.get(pid) || 0;
+        const delta = newQty - oldQty;
+        const prod = productMap.get(pid);
+
+        if (newQty > 0 && (!prod || !Number.isFinite(prod.price) || prod.price <= 0)) {
+          throw new CheckoutConflictError(`Produk '${pid}' tidak tersedia.`, 409);
+        }
+        if (prod) {
+          const currentStock = Number(prod.stock_qty ?? 0);
+          if (delta > 0 && (prod.is_available === false || currentStock < delta)) {
+            throw new CheckoutConflictError(
+              `Stok '${prod.name}' tidak mencukupi (tersisa ${currentStock}, tambahan diminta ${delta}).`,
+              409
+            );
+          }
+          prod.stock_qty = Math.max(0, currentStock - delta);
+          if (prod.stock_qty <= 0) prod.is_available = false;
+          else if (delta < 0) prod.is_available = true;
+          productMap.set(pid, prod);
+
+          if (newQty > 0) {
+            rebuiltItems.push({
+              menu_id: prod.id,
+              name: prod.name,
+              price: Number(prod.price),
+              qty: newQty,
+              selected_modifiers: [],
+              subtotal: Number(prod.price) * newQty,
+            });
+          }
+        }
+      }
+      saveDevProductsToFile(Array.from(productMap.values()));
+      nextItems = rebuiltItems;
+      nextTotal = rebuiltItems.reduce((sum, i) => sum + i.subtotal, 0);
     }
-  } catch (e) {}
 
-  // 4. Firestore
-  try {
-    if (hasFirestoreCredentials()) {
-      await adminDb!.collection("orders").doc(orderId).delete();
-      found = true;
+    const updated: Order = {
+      ...existing,
+      customer_name: updates.customer_name !== undefined ? updates.customer_name : existing.customer_name,
+      customer_phone: updates.customer_phone !== undefined ? updates.customer_phone : existing.customer_phone,
+      delivery_address: updates.delivery_address !== undefined ? updates.delivery_address : existing.delivery_address,
+      items: nextItems,
+      total_amount: nextTotal,
+      updated_at: new Date().toISOString(),
+    };
+    persistDevOrderToDisk(updated);
+    return updated;
+  }
+
+  return withPgTransaction(async (client) => {
+    const orderRes = await client.query(
+      `SELECT * FROM orders WHERE id = $1 OR order_number = $1 FOR UPDATE`,
+      [orderId]
+    );
+    if (orderRes.rows.length === 0) return null;
+
+    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    validateEditableOrder(existing);
+
+    let nextItems = existing.items;
+    let nextTotal = existing.total_amount;
+
+    if (mergedNewQty) {
+      const oldQtyByProduct = new Map<string, number>();
+      for (const item of existing.items || []) {
+        if (item.menu_id && Number.isInteger(item.qty) && item.qty > 0) {
+          oldQtyByProduct.set(item.menu_id, (oldQtyByProduct.get(item.menu_id) || 0) + item.qty);
+        }
+      }
+      const allIds = Array.from(new Set([...oldQtyByProduct.keys(), ...mergedNewQty.keys()])).sort();
+
+      const prodRes = await client.query<{
+        id: string;
+        name: string;
+        price: string | number;
+        is_available: boolean;
+        stock_qty: number | null;
+      }>(
+        `SELECT id, name, price, is_available, stock_qty
+         FROM products
+         WHERE id = ANY($1::varchar[])
+         ORDER BY id
+         FOR UPDATE`,
+        [allIds]
+      );
+      const prodMap = new Map(prodRes.rows.map((r) => [r.id, r]));
+      const rebuiltItems: OrderItem[] = [];
+
+      for (const pid of allIds) {
+        const oldQty = oldQtyByProduct.get(pid) || 0;
+        const newQty = mergedNewQty.get(pid) || 0;
+        const delta = newQty - oldQty;
+        const prod = prodMap.get(pid);
+
+        if (newQty > 0 && !prod) {
+          throw new CheckoutConflictError(`Produk '${pid}' tidak ditemukan.`, 409);
+        }
+        if (prod) {
+          const unitPrice = Number(prod.price);
+          if (newQty > 0 && (!Number.isSafeInteger(unitPrice) || unitPrice <= 0)) {
+            throw new CheckoutConflictError(`Harga produk '${prod.name}' tidak valid.`, 409);
+          }
+          const currentStock = Number(prod.stock_qty ?? 0);
+          if (delta > 0 && (prod.is_available === false || currentStock < delta)) {
+            throw new CheckoutConflictError(
+              `Stok '${prod.name}' tidak mencukupi (tersisa ${currentStock}, tambahan diminta ${delta}).`,
+              409
+            );
+          }
+          if (delta !== 0) {
+            await client.query(
+              `UPDATE products
+               SET stock_qty = GREATEST(0, stock_qty - $1),
+                   is_available = CASE
+                     WHEN stock_qty - $1 <= 0 THEN false
+                     WHEN $1 < 0 THEN true
+                     ELSE is_available
+                   END,
+                   updated_at = NOW()
+               WHERE id = $2`,
+              [delta, pid]
+            );
+          }
+          if (newQty > 0) {
+            rebuiltItems.push({
+              menu_id: prod.id,
+              name: prod.name,
+              price: unitPrice,
+              qty: newQty,
+              selected_modifiers: [],
+              subtotal: unitPrice * newQty,
+            });
+          }
+        }
+      }
+      nextItems = rebuiltItems;
+      nextTotal = rebuiltItems.reduce((sum, i) => sum + i.subtotal, 0);
     }
-  } catch (err) {}
 
-  return found;
+    const now = new Date().toISOString();
+    const updateRes = await client.query(
+      `UPDATE orders
+       SET customer_name = $1,
+           customer_phone = $2,
+           delivery_address = $3,
+           items = $4::jsonb,
+           total_amount = $5,
+           updated_at = $6
+       WHERE id = $7
+       RETURNING *`,
+      [
+        updates.customer_name !== undefined ? updates.customer_name : existing.customer_name || null,
+        updates.customer_phone !== undefined ? updates.customer_phone : existing.customer_phone || null,
+        updates.delivery_address !== undefined ? updates.delivery_address : existing.delivery_address || null,
+        JSON.stringify(nextItems),
+        nextTotal,
+        now,
+        existing.id,
+      ]
+    );
+    return mapNeonRowToOrder(updateRes.rows[0]);
+  });
 }
 
 export async function updateOrderPaymentProof(
   orderIdOrNumber: string,
   proofUrl: string
 ): Promise<Order | null> {
-  let matchedOrder: Order | null = null;
-  let targetId = orderIdOrNumber;
-
-  // 1. Check in-memory store
-  if (ordersStore.has(orderIdOrNumber)) {
-    matchedOrder = ordersStore.get(orderIdOrNumber)!;
-    targetId = matchedOrder.id;
-  } else {
-    for (const [id, order] of ordersStore.entries()) {
-      if (order.order_number === orderIdOrNumber || order.id === orderIdOrNumber) {
-        matchedOrder = order;
-        targetId = id;
-        break;
-      }
-    }
-  }
-
-  // 2. Check disk file
-  if (!matchedOrder) {
-    const diskOrders = loadOrdersFromFile();
-    const diskMatch = diskOrders.find((o) => o.id === orderIdOrNumber || o.order_number === orderIdOrNumber);
-    if (diskMatch) {
-      matchedOrder = diskMatch;
-      targetId = diskMatch.id;
-    }
-  }
-
-  // 3. Fallback to getOrderById
-  if (!matchedOrder) {
-    matchedOrder = await getOrderById(orderIdOrNumber);
-    if (matchedOrder) targetId = matchedOrder.id;
-  }
-
-  if (!matchedOrder) return null;
+  const existing = await getOrderById(orderIdOrNumber);
+  if (!existing) return null;
 
   const now = new Date().toISOString();
+  const sql = getNeonSql();
+  if (sql) {
+    const rows = (await sql`
+      UPDATE orders
+      SET payment_proof_url = ${proofUrl},
+          payment_proof_uploaded_at = ${now},
+          updated_at = ${now}
+      WHERE id = ${existing.id}
+      RETURNING *
+    `) as unknown[];
+    return rows.length > 0 ? mapNeonRowToOrder(rows[0]) : null;
+  }
+
+  if (isProduction()) {
+    throw new Error("Database tidak tersedia di lingkungan produksi.");
+  }
+
   const updated: Order = {
-    ...matchedOrder,
+    ...existing,
     payment_proof_url: proofUrl,
     payment_proof_uploaded_at: now,
     updated_at: now,
   };
+  persistDevOrderToDisk(updated);
+  return updated;
+}
 
-  ordersStore.set(targetId, updated);
-  persistOrderToDisk(updated);
-
-  // Update in Neon PostgreSQL if available
-  try {
-    await ensureNeonTables();
-    const sql = getNeonSql();
-    if (sql && (global as any).__neonReachable !== false) {
-      await sql`
-        UPDATE orders 
-        SET payment_proof_url = ${proofUrl},
-            payment_proof_uploaded_at = ${now},
-            updated_at = ${now}
-        WHERE id = ${targetId} OR order_number = ${orderIdOrNumber}
-      `;
-    }
-  } catch (err) {
-    console.warn("[order-store] Neon update payment proof error:", err);
+export async function markWhatsAppConfirmationSent(
+  orderId: string,
+  sentAt: string
+): Promise<void> {
+  const sql = getNeonSql();
+  if (sql) {
+    await sql`
+      UPDATE orders
+      SET whatsapp_confirmation_sent_at = ${sentAt}, updated_at = NOW()
+      WHERE id = ${orderId} OR order_number = ${orderId}
+    `;
+    return;
   }
 
-  // Update in Firestore if available
-  try {
-    if (hasFirestoreCredentials()) {
-      await adminDb!.collection("orders").doc(targetId).update({
-        payment_proof_url: proofUrl,
-        payment_proof_uploaded_at: now,
-        updated_at: now,
+  if (!isProduction()) {
+    const order = await getOrderById(orderId);
+    if (order) {
+      persistDevOrderToDisk({
+        ...order,
+        whatsapp_confirmation_sent_at: sentAt,
+        updated_at: new Date().toISOString(),
       });
     }
-  } catch (err) {
-    console.warn("[order-store] Firestore update payment proof error:", err);
   }
-
-  return updated;
 }
 
 export function getMenuStockMap(): Record<string, boolean> {

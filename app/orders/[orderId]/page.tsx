@@ -38,6 +38,24 @@ export default function OrderTrackingPage() {
   const [uploadSuccessMsg, setUploadSuccessMsg] = useState("");
   const [previewProofModalOpen, setPreviewProofModalOpen] = useState(false);
 
+  // Buyer edit & cancel state (for pending orders owned by this browser)
+  const [isBuyerEditOpen, setIsBuyerEditOpen] = useState(false);
+  const [buyerCatalogProducts, setBuyerCatalogProducts] = useState<Array<{ id: string; name: string; price: number; stock_qty?: number; is_available?: boolean }>>([]);
+  const [buyerEditForm, setBuyerEditForm] = useState<{
+    customer_name: string;
+    customer_phone: string;
+    delivery_address: string;
+    items: Array<{ productId: string; name: string; price: number; qty: number }>;
+  }>({
+    customer_name: "",
+    customer_phone: "",
+    delivery_address: "",
+    items: [],
+  });
+  const [isSavingBuyerEdit, setIsSavingBuyerEdit] = useState(false);
+  const [buyerActionError, setBuyerActionError] = useState("");
+  const [isCancellingOrder, setIsCancellingOrder] = useState(false);
+
   // Load store settings (admin uploaded QRIS & merchant name)
   useEffect(() => {
     fetch("/api/settings", { cache: "no-store" })
@@ -179,8 +197,6 @@ export default function OrderTrackingPage() {
             const activeOrderInfo = {
               orderId: d.order.id,
               orderNumber: d.order.order_number,
-              customerName: d.order.customer_name,
-              customerPhone: d.order.customer_phone,
               totalAmount: d.order.total_amount,
               paymentType: d.order.payment_type,
               paymentStatus: d.order.payment_status,
@@ -285,6 +301,102 @@ export default function OrderTrackingPage() {
     }, 1000);
     return () => clearInterval(timer);
   }, [order?.payment_status]);
+
+  const canBuyerModify =
+    Boolean(order) &&
+    order?.customer_name !== undefined &&
+    order?.payment_status === "pending" &&
+    (order?.delivery_status || "pending") === "pending";
+
+  const handleOpenBuyerEdit = async () => {
+    if (!order) return;
+    setBuyerActionError("");
+    setBuyerEditForm({
+      customer_name: order.customer_name || "",
+      customer_phone: order.customer_phone || "",
+      delivery_address: order.delivery_address || "",
+      items: (order.items || []).map((it) => ({
+        productId: it.menu_id,
+        name: it.name,
+        price: Number(it.price || 0),
+        qty: Number(it.qty || 1),
+      })),
+    });
+    setIsBuyerEditOpen(true);
+    try {
+      const res = await fetch("/api/products", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.products)) {
+          setBuyerCatalogProducts(data.products);
+        }
+      }
+    } catch {}
+  };
+
+  const handleSubmitBuyerEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order) return;
+    const activeItems = buyerEditForm.items.filter((i) => i.qty > 0);
+    const totalQty = activeItems.reduce((s, i) => s + i.qty, 0);
+    if (totalQty < 5) {
+      setBuyerActionError("Minimum pembelian adalah 5 item.");
+      return;
+    }
+    setIsSavingBuyerEdit(true);
+    setBuyerActionError("");
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_name: buyerEditForm.customer_name,
+          customer_phone: buyerEditForm.customer_phone,
+          delivery_address: buyerEditForm.delivery_address,
+          items: activeItems.map((i) => ({ productId: i.productId, qty: i.qty })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memperbarui pesanan.");
+      }
+      if (data.order) {
+        setOrder(data.order);
+      }
+      setIsBuyerEditOpen(false);
+    } catch (err: unknown) {
+      setBuyerActionError(err instanceof Error ? err.message : "Gagal memperbarui pesanan.");
+    } finally {
+      setIsSavingBuyerEdit(false);
+    }
+  };
+
+  const handleBuyerCancelOrder = async () => {
+    if (!order) return;
+    if (!confirm("Apakah Anda yakin ingin membatalkan pesanan ini? Stok akan otomatis dikembalikan.")) {
+      return;
+    }
+    setIsCancellingOrder(true);
+    setBuyerActionError("");
+    try {
+      const res = await fetch("/api/orders/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: order.id, reason: "Dibatalkan oleh pembeli" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal membatalkan pesanan.");
+      }
+      if (data.order) {
+        setOrder(data.order);
+      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Gagal membatalkan pesanan.");
+    } finally {
+      setIsCancellingOrder(false);
+    }
+  };
 
   const copyOrderNumber = () => {
     if (!order) return;
@@ -461,6 +573,44 @@ Mohon segera di-ACC dan diproses kurir pengantarannya ya Admin. Terima kasih ban
             <p className="mt-3 font-semibold text-lg">Memuat status pesanan…</p>
             <p className="text-xs text-[#77766f] mt-1">Menghubungkan ke sistem Dioleh - oleh Dieng</p>
           </div>
+        ) : (order as Order & { requires_verification?: boolean }).requires_verification ? (
+          <section className="mt-6 rounded-3xl border border-[#e9e7df] bg-white p-6 sm:p-8 shadow-sm space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#efeee9] pb-4">
+              <div>
+                <p className="font-mono text-xs font-bold text-[#77766f]">NO. PESANAN: #{order.order_number}</p>
+                <h1 className="mt-1 text-xl font-extrabold text-[#1C1917]">Verifikasi Kepemilikan Pesanan</h1>
+              </div>
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
+                {paymentLabels[order.payment_status] || order.payment_status}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 rounded-2xl bg-[#faf8f4] p-4 text-xs border border-[#efeee9]">
+              <div>
+                <span className="text-[#77766f]">Status Pengiriman</span>
+                <p className="mt-0.5 font-bold text-[#1C1917]">{deliveryLabels[order.delivery_status || "pending"] || "Belum Dikirim"}</p>
+              </div>
+              <div>
+                <span className="text-[#77766f]">Total Tagihan</span>
+                <p className="mt-0.5 font-mono font-bold text-[#1C1917]">Rp{Number(order.total_amount || 0).toLocaleString("id-ID")}</p>
+              </div>
+            </div>
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950 space-y-2 leading-relaxed">
+              <p className="font-bold">Detail lengkap dilindungi privasi pelanggan.</p>
+              <p>
+                Alamat pengiriman, koordinat, dan unggah bukti transfer hanya dapat diakses dari browser yang sama saat checkout, atau melalui konfirmasi Admin WhatsApp karena verifikasi OTP lintas perangkat belum aktif.
+              </p>
+              <div className="pt-1">
+                <a
+                  href={`https://wa.me/${(storeSettings as { admin_whatsapp?: string } | null)?.admin_whatsapp?.replace(/\D/g, "").replace(/^0/, "62") || "6283122046357"}?text=${encodeURIComponent(`Halo Admin D'Oleh-Oleh Dieng, saya ingin menanyakan detail pesanan #${order.order_number}.`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                >
+                  Hubungi Admin via WhatsApp
+                </a>
+              </div>
+            </div>
+          </section>
         ) : (
           <div className="mt-6 space-y-6">
             {/* Main Order Card */}
@@ -1122,30 +1272,28 @@ Terima kasih Mas ${order.courier_name}!`;
                   <p className="mt-2 text-center text-xs text-[#85857c]">
                     Admin toko akan langsung mengecek kesiapan paket dan mengabari kurir pengantar.
                   </p>
-                </div>
-              </div>
-            </div>
 
-            {/* Reload & Re-open Help Card */}
-            <div className="rounded-3xl border border-[#e4e1d7] bg-[#faf9f5] p-5 text-xs text-[#727168] flex items-start gap-3 shadow-2xs">
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-[#90802a] shrink-0 mt-0.5">
-                <Flaticon name="info" className="text-sm" />
-              </span>
-              <div>
-                <p className="font-bold text-[#24251f] text-sm">
-                  Ingin cek status pesanan ini lagi jika web ditutup?
-                </p>
-                <p className="mt-1 leading-relaxed text-xs">
-                  Nomor WhatsApp Anda (<strong>{order.customer_phone}</strong>) sudah tersimpan di sistem. Jika Anda reload halaman atau menutup browser, Anda dapat memantau kembali pengantaran cukup dengan membuka menu <strong>Pantau Pesanan</strong> dan mengisi nomor telepon Anda.
-                </p>
-                <div className="mt-3">
-                  <Link
-                    href={`/orders?phone=${encodeURIComponent(order.customer_phone || "")}`}
-                    className="inline-flex items-center gap-1.5 font-bold text-[#90802a] hover:underline"
-                  >
-                    <span>Uji Cari Pesanan dengan Nomor HP</span>
-                    <Flaticon name="arrow-right" className="text-[10px]" />
-                  </Link>
+                  {canBuyerModify && (
+                    <div className="mt-4 pt-4 border-t border-[#efeee9] grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleOpenBuyerEdit}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#d8d5c7] bg-[#faf9f5] px-4 py-2.5 text-xs font-bold text-[#24251f] hover:bg-[#f0eee6] transition"
+                      >
+                        <Flaticon name="edit" className="text-xs text-[#E25C00]" />
+                        <span>Edit Pesanan</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCancellingOrder}
+                        onClick={handleBuyerCancelOrder}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 transition"
+                      >
+                        <Flaticon name="trash" className="text-xs" />
+                        <span>{isCancellingOrder ? "Membatalkan..." : "Batalkan Pesanan"}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1153,6 +1301,190 @@ Terima kasih Mas ${order.courier_name}!`;
             <p className="text-center text-xs text-[#85857c]">
               Halaman ini memeriksa pembaruan status secara otomatis. Anda juga dapat memantau status pesanan kapan saja langsung dari halaman katalog.
             </p>
+          </div>
+        )}
+
+        {/* MODAL EDIT PESANAN PEMBELI */}
+        {isBuyerEditOpen && order && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-xs overflow-y-auto"
+            onClick={() => !isSavingBuyerEdit && setIsBuyerEditOpen(false)}
+          >
+            <div
+              className="relative w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 p-4 bg-slate-50">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Edit Pesanan #{order.order_number}</h3>
+                  <p className="text-[11px] text-slate-500">Minimum total 5 paket oleh-oleh.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !isSavingBuyerEdit && setIsBuyerEditOpen(false)}
+                  className="rounded-full p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition"
+                >
+                  <Flaticon name="cross" className="text-xs" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitBuyerEdit} className="p-4 sm:p-5 space-y-3.5 max-h-[75vh] overflow-y-auto text-xs">
+                {buyerActionError && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-rose-700 font-semibold">
+                    {buyerActionError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nama Pemesan</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      value={buyerEditForm.customer_name}
+                      onChange={(e) => setBuyerEditForm({ ...buyerEditForm, customer_name: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-800 focus:border-[#E25C00] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">No. WhatsApp</label>
+                    <input
+                      type="text"
+                      required
+                      value={buyerEditForm.customer_phone}
+                      onChange={(e) => setBuyerEditForm({ ...buyerEditForm, customer_phone: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-800 focus:border-[#E25C00] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Alamat Pengantaran</label>
+                  <textarea
+                    required
+                    rows={2}
+                    minLength={8}
+                    maxLength={500}
+                    value={buyerEditForm.delivery_address}
+                    onChange={(e) => setBuyerEditForm({ ...buyerEditForm, delivery_address: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-800 focus:border-[#E25C00] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1.5">Daftar Item</label>
+                  <div className="space-y-2">
+                    {buyerEditForm.items.map((item, idx) => (
+                      <div key={item.productId} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-800 truncate">{item.name}</p>
+                          <p className="text-[11px] text-slate-500">Rp{item.price.toLocaleString("id-ID")} / paket</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBuyerEditForm((prev) => ({
+                                ...prev,
+                                items: prev.items
+                                  .map((it, i) => (i === idx ? { ...it, qty: Math.max(0, it.qty - 1) } : it))
+                                  .filter((it) => it.qty > 0),
+                              }))
+                            }
+                            className="h-7 w-7 rounded-full border border-slate-300 bg-white font-bold hover:bg-slate-100"
+                          >
+                            -
+                          </button>
+                          <span className="w-6 text-center font-black text-slate-900">{item.qty}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBuyerEditForm((prev) => ({
+                                ...prev,
+                                items: prev.items.map((it, i) =>
+                                  i === idx ? { ...it, qty: Math.min(99, it.qty + 1) } : it
+                                ),
+                              }))
+                            }
+                            className="h-7 w-7 rounded-full bg-[#E25C00] text-white font-bold hover:bg-[#c84f00]"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {buyerCatalogProducts.length > 0 && (
+                    <div className="mt-2.5">
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          const pid = e.target.value;
+                          if (!pid) return;
+                          const prod = buyerCatalogProducts.find((p) => p.id === pid);
+                          if (!prod) return;
+                          setBuyerEditForm((prev) => {
+                            const exists = prev.items.find((i) => i.productId === pid);
+                            if (exists) {
+                              return {
+                                ...prev,
+                                items: prev.items.map((i) =>
+                                  i.productId === pid ? { ...i, qty: Math.min(99, i.qty + 1) } : i
+                                ),
+                              };
+                            }
+                            return {
+                              ...prev,
+                              items: [...prev.items, { productId: prod.id, name: prod.name, price: prod.price, qty: 1 }],
+                            };
+                          });
+                          e.target.value = "";
+                        }}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                      >
+                        <option value="">+ Tambah Produk Lain...</option>
+                        {buyerCatalogProducts
+                          .filter((p) => p.is_available !== false && Number(p.stock_qty ?? 0) > 0)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} (Rp{Number(p.price).toLocaleString("id-ID")} · Stok: {p.stock_qty ?? 0})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                  <span className="font-bold text-slate-700">
+                    Total:{" "}
+                    <strong className="text-[#E25C00]">
+                      Rp{buyerEditForm.items.reduce((s, i) => s + i.price * i.qty, 0).toLocaleString("id-ID")}
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingBuyerEdit}
+                      onClick={() => setIsBuyerEditOpen(false)}
+                      className="rounded-xl bg-slate-200 px-4 py-2 font-bold text-slate-700 hover:bg-slate-300"
+                    >
+                      Tutup
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingBuyerEdit}
+                      className="rounded-xl bg-[#E25C00] px-4 py-2 font-bold text-white hover:bg-[#c84f00] disabled:opacity-50"
+                    >
+                      {isSavingBuyerEdit ? "Menyimpan..." : "Simpan Perubahan"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
         )}
 

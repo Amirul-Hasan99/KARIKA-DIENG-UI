@@ -1,6 +1,6 @@
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit, resetRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, extractClientIp, resetRateLimit } from "@/lib/rate-limit";
 
 const COOKIE = "dioleh2_admin_session";
 const MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -12,9 +12,28 @@ function constantTimeTextMatch(left: string, right: string) {
 }
 
 export async function POST(request: NextRequest) {
-  const expectedOrigin = request.nextUrl.origin;
-  if (request.headers.get("origin") && request.headers.get("origin") !== expectedOrigin) {
-    return NextResponse.json({ error: "Permintaan tidak valid." }, { status: 403 });
+  const requestOrigin = request.headers.get("origin");
+  if (requestOrigin) {
+    let parsedOrigin: URL;
+    try {
+      parsedOrigin = new URL(requestOrigin);
+    } catch {
+      return NextResponse.json({ error: "Permintaan tidak valid." }, { status: 403 });
+    }
+
+    const expectedOrigin = request.nextUrl;
+    const isLocalDevelopment = process.env.NODE_ENV !== "production";
+    const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
+    const sameLocalDevelopmentOrigin =
+      isLocalDevelopment &&
+      localHosts.has(parsedOrigin.hostname) &&
+      localHosts.has(expectedOrigin.hostname) &&
+      parsedOrigin.protocol === expectedOrigin.protocol &&
+      parsedOrigin.port === expectedOrigin.port;
+
+    if (parsedOrigin.origin !== expectedOrigin.origin && !sameLocalDevelopmentOrigin) {
+      return NextResponse.json({ error: "Permintaan tidak valid." }, { status: 403 });
+    }
   }
   const key = process.env.ADMIN_SESSION_SECRET;
   const username = process.env.ADMIN_USERNAME;
@@ -24,12 +43,16 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Konfigurasi server tidak lengkap." }, { status: 500 });
   }
   
-  const ip = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const ip = extractClientIp(request);
+  const rateKey = `login:${ip}`;
   
   // Rate Limit check
-  const rateLimit = await checkRateLimit(ip, 8);
+  const rateLimit = await checkRateLimit(rateKey, 8);
   if (!rateLimit.allowed) {
-    return NextResponse.json({ error: "Terlalu banyak percobaan. Coba lagi nanti." }, { status: 429 });
+    return NextResponse.json(
+      { error: rateLimit.storeUnavailable ? "Layanan autentikasi sementara tidak tersedia." : "Terlalu banyak percobaan. Coba lagi nanti." },
+      { status: rateLimit.storeUnavailable ? 503 : 429 }
+    );
   }
 
   try {
@@ -42,7 +65,7 @@ export async function POST(request: NextRequest) {
     }
     
     // Reset rate limit on success
-    await resetRateLimit(ip);
+    await resetRateLimit(rateKey);
 
     const now = Date.now();
     const payload = Buffer.from(JSON.stringify({ sub: username, exp: Math.floor(now / 1000) + MAX_AGE_SECONDS })).toString("base64url");

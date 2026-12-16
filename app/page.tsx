@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -16,8 +15,6 @@ import {
 import { Flaticon } from "@/components/ui/Flaticon";
 import { BrandLogoIcon } from "@/components/ui/BrandLogo";
 import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
-
-const heroImage = "/images/logo-d-oleh2.png";
 
 const featuredProducts = [
   {
@@ -150,8 +147,6 @@ export default function HomePage() {
             const updated = {
               orderId: data.order.id,
               orderNumber: data.order.order_number,
-              customerName: data.order.customer_name,
-              customerPhone: data.order.customer_phone,
               totalAmount: data.order.total_amount,
               paymentType: data.order.payment_type,
               paymentStatus: data.order.payment_status,
@@ -304,7 +299,7 @@ export default function HomePage() {
             <div className="lg:col-span-7 space-y-6">
               <h1 className="text-4xl font-extrabold tracking-tight sm:text-6xl text-[#1e1f1a] leading-[1.08]">
                  <span className="text-[#E25C00]">
-                  D' oleh-Oleh
+                  D&apos; oleh-Oleh
                 </span>{" "}
                 <br />
                 Dingin udaranya,{" "}
@@ -359,9 +354,9 @@ export default function HomePage() {
             <div className="lg:col-span-5">
               <div className="relative isolate mx-auto w-full max-w-md lg:max-w-none">
                 {/* Decorative background glow */}
-                <div className="absolute -inset-4 rounded-[2.5rem] bg-gradient-to-tr from-[#163826]/20 via-[#E25C00]/15 to-transparent blur-2xl -z-10" />
+                <div className="absolute -inset-4 rounded-[2.5rem] bg-gradient-to-tr from-[#E25C00]/15 via-[#e8e5dc]/35 to-transparent blur-2xl -z-10" />
 
-                <div className="relative aspect-[4/5] sm:aspect-[4/4.5] overflow-hidden rounded-[2.25rem] border-2 border-[#e7e4d8] bg-white shadow-2xl flex flex-col items-center justify-center p-4 sm:p-6">
+                <div className="relative aspect-[4/5] sm:aspect-[4/4.5] overflow-hidden rounded-[2.25rem] border-2 border-[#e7e4d8] bg-[#eeece4] shadow-2xl flex flex-col items-center justify-center p-4 sm:p-6">
                   {/* Top Badge on card */}
                   <div className="absolute top-5 left-5 right-5 flex items-center justify-between z-10">
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/90 px-3.5 py-1.5 text-xs font-bold text-[#E25C00] shadow-2xs backdrop-blur-md">
@@ -370,25 +365,16 @@ export default function HomePage() {
                     </span>
                   </div>
 
-                  {/* Logo - prominently centered with rounded corners */}
+                  {/* Product preview uses the same live catalog image and backdrop. */}
                   <div className="flex-1 flex items-center justify-center w-full px-2 sm:px-4 py-14 sm:py-16">
-                    <div className="w-full max-w-[320px] sm:max-w-[360px] aspect-[3/2] rounded-2xl overflow-hidden shadow-xl border border-[#1b3d2b]/25 bg-[#163826] transition duration-700 hover:scale-[1.03]">
-                      <img
-                        src="/images/logo-d-oleh2.webp"
-                        alt="Logo Resmi D OLEH-OLEH Wonosobo Dieng"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Bottom Captions on card */}
-                  <div className="absolute bottom-5 left-5 right-5 rounded-2xl bg-white/95 backdrop-blur-md p-3.5 sm:p-4 text-center border border-[#e8e5dc] shadow-xs z-10">
-                    <p className="text-xs sm:text-sm font-black uppercase tracking-[0.15em] text-[#E25C00]">
-                      D' Oleh-Oleh
-                    </p>
-                    <p className="text-xs text-[#5c5a52] font-semibold leading-relaxed pt-0.5">
-                      Pesan sekarang dan nikmati waktu liburan Anda di Dieng.
-                    </p>
+                    <img
+                      src={products[0]?.image || "/images/hero-dieng.jpg"}
+                      alt={products[0]?.name || "Oleh-oleh khas Dieng"}
+                      className="h-full w-full object-contain transition duration-500 hover:scale-[1.03]"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
+                      }}
+                    />
                   </div>
                 </div>
               </div>
@@ -422,7 +408,11 @@ export default function HomePage() {
 
           {/* Product Cards Grid: Selalu 9 Kotak (3 Kolom x 3 Baris) di Mobile, Tablet & Desktop */}
           <div className="mt-8 sm:mt-10 grid grid-cols-3 gap-2 sm:gap-4 lg:gap-6">
-            {paginatedProducts.map((p) => (
+            {paginatedProducts.map((p) => {
+              const stockQty = Math.max(0, Math.floor(Number(p.stock_qty ?? 0) || 0));
+              const isOutOfStock = p.is_available === false || stockQty <= 0;
+
+              return (
               <Card
                 key={p.id}
                 className="overflow-hidden rounded-2xl sm:rounded-3xl border-[#e8e5dc] bg-white shadow-xs hover:shadow-lg transition-all duration-300 group flex flex-col justify-between"
@@ -432,7 +422,7 @@ export default function HomePage() {
                     <img
                       src={p.image || "/images/hero-dieng.jpg"}
                       alt={p.name}
-                      className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      className="h-full w-full object-contain transition duration-500 group-hover:scale-105"
                       onError={(e) => {
                         (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
                       }}
@@ -454,6 +444,18 @@ export default function HomePage() {
                     <p className="hidden sm:block text-xs text-[#737167] mt-1 line-clamp-2 leading-relaxed">
                       {p.description}
                     </p>
+                    <div className="pt-1.5 sm:pt-2">
+                      <span
+                        aria-label={`Stok ${p.name}: ${isOutOfStock ? "Habis" : stockQty}`}
+                        className={`pointer-events-none select-none cursor-default inline-flex items-center justify-center rounded-lg sm:rounded-xl px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-extrabold tabular-nums shadow-xs ${
+                          isOutOfStock
+                            ? "bg-rose-600 text-white"
+                            : "bg-[#E25C00] text-white"
+                        }`}
+                      >
+                        {isOutOfStock ? "Stok Habis" : `Stok: ${stockQty}`}
+                      </span>
+                    </div>
                   </CardHeader>
                 </div>
 
@@ -478,7 +480,8 @@ export default function HomePage() {
                   </Link>
                 </CardFooter>
               </Card>
-            ))}
+              );
+            })}
           </div>
 
           {/* Pagination Navigation Controls di Bawah 9 Produk */}

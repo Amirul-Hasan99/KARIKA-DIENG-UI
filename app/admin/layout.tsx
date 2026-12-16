@@ -26,46 +26,7 @@ export default function AdminLayout({
       window.location.replace(reason ? `/admin/login?reason=${reason}` : "/admin/login");
     };
 
-    // 1. Strict Refresh Detection: Refresh (F5 / Ctrl+R) MUST require re-login
-    const navEntries = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
-    const navType = navEntries?.[0]?.type;
-    if (navType === "reload") {
-      void forceLogoutAndRedirect("refresh");
-      return;
-    }
-
-    // 2. Strict Tab/Browser Session Detection: New tab or reopened browser MUST require re-login
-    try {
-      if (sessionStorage.getItem("dioleh2_tab_auth") !== "1") {
-        void forceLogoutAndRedirect();
-        return;
-      }
-    } catch {
-      void forceLogoutAndRedirect();
-      return;
-    }
-
-    // 3. Anti-bfcache (Back-Forward Cache): If restored from cache, force re-login
-    const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        void forceLogoutAndRedirect();
-      }
-    };
-    window.addEventListener("pageshow", handlePageShow);
-
-    // 4. Close tab / Close browser / Refresh / External navigation beacon logout
-    const handleBeforeUnload = () => {
-      try {
-        sessionStorage.removeItem("dioleh2_tab_auth");
-      } catch {}
-      try {
-        navigator.sendBeacon("/api/admin/logout");
-      } catch {}
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    window.addEventListener("pagehide", handleBeforeUnload);
-
-    // 5. Validate session on mount
+    // 1. Validate session against backend cookie on mount
     let isMounted = true;
     const verifySession = async () => {
       try {
@@ -90,13 +51,21 @@ export default function AdminLayout({
 
     void verifySession();
 
-    // 6. Browser Back/Forward (Undo/Redo) history guard
+    // 2. Anti-bfcache (Back-Forward Cache): re-verify session if restored from cache
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void verifySession();
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+
+    // 3. Browser Back/Forward (Undo/Redo) history guard
     const handlePopState = () => {
       void verifySession();
     };
     window.addEventListener("popstate", handlePopState);
 
-    // 7. Inactivity auto-lock (60 minutes)
+    // 4. Inactivity auto-lock (60 minutes)
     let timeoutId: NodeJS.Timeout;
     const resetTimer = () => {
       clearTimeout(timeoutId);
@@ -113,20 +82,8 @@ export default function AdminLayout({
       isMounted = false;
       clearTimeout(timeoutId);
       window.removeEventListener("pageshow", handlePageShow);
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-      window.removeEventListener("pagehide", handleBeforeUnload);
       window.removeEventListener("popstate", handlePopState);
       userEvents.forEach((ev) => window.removeEventListener(ev, resetTimer));
-
-      // 8. If navigating away from /admin/* (e.g. to Landing Page / or Buyer /catalog, /orders), immediately invalidate admin session
-      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/admin")) {
-        try {
-          sessionStorage.removeItem("dioleh2_tab_auth");
-        } catch {}
-        try {
-          navigator.sendBeacon("/api/admin/logout");
-        } catch {}
-      }
     };
   }, [isLoginPage]);
 
