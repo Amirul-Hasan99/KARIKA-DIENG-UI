@@ -18,6 +18,7 @@ export default function AdminDashboardPage() {
   const {
     orders,
     isLoading,
+    ordersLoadError,
     soundEnabled,
     setSoundEnabled,
     updateOrderStatus,
@@ -263,7 +264,7 @@ export default function AdminDashboardPage() {
       const res = await fetch("/api/products", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data.products) && data.products.length > 0) {
+        if (Array.isArray(data.products)) {
           setProducts(data.products);
         }
       }
@@ -353,6 +354,17 @@ export default function AdminDashboardPage() {
   // Confirm payment (Cash/COD or QRIS manual verification)
   const handleConfirmCash = async (orderId: string, paymentType?: string): Promise<boolean> => {
     try {
+      const targetOrder = orders.find((order) => order.id === orderId)
+        || (selectedOrderDetail?.id === orderId ? selectedOrderDetail : null)
+        || (selectedOrderForProof?.id === orderId ? selectedOrderForProof : null);
+      const isQris = (paymentType || targetOrder?.payment_type || "qris").toLowerCase() === "qris";
+      if (
+        isQris && targetOrder &&
+        !targetOrder.payment_proof_url && !targetOrder.payment_proof_uploaded_at
+      ) {
+        alert("Tunggu pembeli mengirim bukti transfer QRIS sebelum menandai pesanan lunas.");
+        return false;
+      }
       const res = await fetch("/api/orders/confirm-cash", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -613,7 +625,7 @@ Mohon kurir segera ambil paket di sentra D OLEH - OLEH dan meluncur ke lokasi pe
 
     const trackingUrl = typeof window !== "undefined"
       ? `${window.location.origin}/orders/${order.id}`
-      : `https://dioleh-oleh-dieng.vercel.app/orders/${order.id}`;
+      : `https://di-oleh-oleh.vercel.app/orders/${order.id}`;
 
     const itemsText = order.items
       .map((item) => `- ${item.name}\n  ${item.qty} paket x ${formatRupiah(item.price)} = ${formatRupiah(item.subtotal)}`)
@@ -657,7 +669,7 @@ Matur nuwun sanget sampun blonjo wonten Dioleh - oleh Dieng! Selamat menikmati l
 
     const trackingUrl = typeof window !== "undefined"
       ? `${window.location.origin}/orders/${order.id}`
-      : `https://dioleh-oleh-dieng.vercel.app/orders/${order.id}`;
+      : `https://di-oleh-oleh.vercel.app/orders/${order.id}`;
 
     const itemsSummary = order.items
       .map((item) => `- ${item.qty}x ${item.name} (${formatRupiah(item.subtotal)})`)
@@ -799,7 +811,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
   // Permanent Delete Order
   const handlePermanentDelete = async (orderId: string) => {
-    if (!confirm("⚠️ PERINGATAN! Anda akan menghapus pesanan ini secara PERMANEN dari SEMUA database (lokal, Neon, Firestore).\n\nTindakan ini TIDAK DAPAT DIBATALKAN dan data akan hilang selamanya.\n\nLanjutkan?")) {
+    if (!confirm("⚠️ PERINGATAN! Anda akan menghapus pesanan ini secara PERMANEN dari database PostgreSQL.\n\nTindakan ini TIDAK DAPAT DIBATALKAN dan data akan hilang selamanya.\n\nLanjutkan?")) {
       return;
     }
 
@@ -1609,10 +1621,10 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                 try { await fetch("/api/admin/logout", { method: "POST" }); } catch {}
                 window.location.replace("/admin/login");
               }}
-              className="flex items-center gap-1.5 rounded-xl bg-[#292a23] hover:bg-black px-3 py-2 text-xs font-bold text-white transition"
+              className="flex items-center gap-1.5 rounded-xl bg-[#292a23] hover:bg-black px-2.5 sm:px-3 py-2 text-xs font-bold text-white transition"
             >
               <Flaticon name="exit" className="text-xs" />
-              <span className="hidden xs:inline">Keluar</span>
+              <span>Keluar</span>
             </button>
           </div>
         </div>
@@ -1753,7 +1765,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              <Flaticon name="settings" className="text-xs" />
+              <Flaticon name="shop" className="text-xs" />
               <span>Pengaturan Admin &amp; Pembayaran</span>
             </button>
           </div>
@@ -1803,7 +1815,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
              </div>
 
              {/* Grafik Statistik Pendapatan ECharts */}
-             <AdminRevenueChart orders={orders} isLoading={isLoading} />
+             <AdminRevenueChart orders={orders} isLoading={isLoading} hasRefreshError={ordersLoadError} />
           </div>
         )}
 
@@ -1946,22 +1958,11 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                                 </p>
                               </div>
 
-                              {/* 3. Estimasi Jarak & WhatsApp Kontak Langsung */}
+                              {/* 3. Estimasi jarak pengantaran */}
                               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-600">
                                 <span>
                                   Jarak Tempuh: <strong className="text-slate-900">{order.delivery_distance_km ? `~${order.delivery_distance_km} km` : "Radius 8 km"}</strong> dari Toko Dieng
                                 </span>
-                                {order.customer_phone && (
-                                  <a
-                                    href={`https://wa.me/${order.customer_phone.replace(/\D/g, "").replace(/^0/, "62")}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white px-2.5 py-1.5 text-[11px] font-semibold transition shadow-2xs"
-                                  >
-                                    <Flaticon name="whatsapp" variant="brands" className="text-xs" />
-                                    <span>Chat WA Pembeli</span>
-                                  </a>
-                                )}
                               </div>
                             </div>
                           </div>
@@ -2034,13 +2035,6 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                                   <span>Chat WA</span>
                                 </a>
                               )}
-                              <button
-                                onClick={() => setSelectedOrderDetail(order)}
-                                className="flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white p-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
-                                title="Lihat Detail Pesanan"
-                              >
-                                <span>Detail</span>
-                              </button>
                               <button
                                 onClick={() => handlePermanentDelete(order.id)}
                                 className="flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 p-2 text-xs font-bold text-rose-600 hover:bg-rose-100 transition shadow-2xs"
@@ -2129,11 +2123,14 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                             {order.payment_status !== "settlement" && (() => {
                               const isCod = order.payment_type === "cod" || order.payment_type === "cash";
                               return (
-                                <button
-                                  type="button"
-                                  onClick={() => handleConfirmCash(order.id, isCod ? "cod" : "qris")}
-                                  className="w-full min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white py-2 px-3 text-xs font-semibold transition shadow-2xs cursor-pointer active:scale-[0.99]"
-                                >
+                                <>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmCash(order.id, isCod ? "cod" : "qris")}
+                                aria-disabled={!isCod && !order.payment_proof_url && !order.payment_proof_uploaded_at}
+                                className={`w-full min-h-[40px] flex items-center justify-center gap-1.5 rounded-lg py-2 px-3 text-xs font-semibold transition shadow-2xs ${!isCod && !order.payment_proof_url && !order.payment_proof_uploaded_at ? "bg-slate-200 text-slate-500 cursor-not-allowed" : "bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer active:scale-[0.99]"}`}
+                                title={!isCod && !order.payment_proof_url && !order.payment_proof_uploaded_at ? "Menunggu bukti transfer QRIS dari pembeli" : undefined}
+                              >
                                   <Flaticon name="check" className="text-xs" />
                                   <span>
                                     {isCod
@@ -2141,6 +2138,12 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                                       : "Konfirmasi Pembayaran QRIS Lunas"}
                                   </span>
                                 </button>
+                                {isCod && (
+                                  <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                                    Pastikan kurir sudah bertemu pembeli dan menerima uang tunai sebelum mengonfirmasi pesanan lunas.
+                                  </p>
+                                )}
+                                </>
                               );
                             })()}
 
@@ -2190,11 +2193,13 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
                             <div className="flex items-center gap-1.5 pt-0.5">
                               <button
-                                onClick={() => setSelectedOrderDetail(order)}
+                                type="button"
+                                onClick={() => handleOpenEditOrder(order)}
                                 className="flex-1 min-h-[38px] flex items-center justify-center gap-1 rounded-lg border border-[#E6E1D6] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C1917] hover:bg-[#FAF8F5] transition"
-                                title="Buka Pop Up Modal Rincian Lengkap"
+                                title="Edit informasi pesanan"
                               >
-                                <span>Detail</span>
+                                <Flaticon name="edit" className="text-xs" />
+                                <span>Edit Pesanan</span>
                               </button>
 
                               <button
@@ -2221,7 +2226,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                                   title={prevAction.label}
                                 >
                                   <Flaticon name="arrow-left" className="text-[11px]" />
-                                  <span>Undo</span>
+                                  <span>Kembali</span>
                                 </button>
                               )}
 
@@ -2679,13 +2684,17 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
                 {/* Stock Stats Pills & Add Product Button */}
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <span className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-bold text-emerald-800 flex items-center gap-1.5">
-                    <Flaticon name="check-circle" className="text-xs text-emerald-600" />
-                    <span>{products.filter((p) => p.is_available !== false).length} Tersedia</span>
+                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                    <span className="flex h-4 w-4 items-center justify-center rounded-full border border-emerald-300 bg-white text-emerald-700">
+                      <Flaticon name="check-circle" className="text-[9px]" />
+                    </span>
+                    <span>{products.filter((p) => p.is_available !== false && Number(p.stock_qty ?? 0) > 0).length} Tersedia</span>
                   </span>
-                  <span className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-1.5 text-xs font-bold text-rose-800 flex items-center gap-1.5">
-                    <Flaticon name="cross-circle" className="text-xs text-rose-600" />
-                    <span>{products.filter((p) => p.is_available === false).length} Habis</span>
+                  <span className="rounded-full bg-rose-50 border border-rose-200 px-3 py-1.5 text-xs font-bold text-rose-800 flex items-center gap-1.5">
+                    <span className="flex h-4 w-4 items-center justify-center rounded-full border border-rose-300 bg-white text-rose-700">
+                      <Flaticon name="cross-circle" className="text-[9px]" />
+                    </span>
+                    <span>{products.filter((p) => p.is_available === false || Number(p.stock_qty ?? 0) <= 0).length} Habis</span>
                   </span>
 
                   <button
@@ -3067,7 +3076,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-2xs">
               <div className="flex items-center gap-3">
                 <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#E25C00]/10 text-[#E25C00] border border-[#E25C00]/20 shadow-xs">
-                  <Flaticon name="settings" className="text-xl" />
+                      <Flaticon name="shop" className="text-xl" />
                 </span>
                 <div>
                   <h2 className="text-base sm:text-lg font-black tracking-tight text-slate-900">
@@ -3081,16 +3090,20 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
 
               {settingsFeedback && (
                 <div
-                  className={`text-xs px-3.5 py-2 rounded-xl font-bold flex items-center gap-2 ${
+                  role="status"
+                  aria-live="polite"
+                  className={`text-xs px-4 py-2 rounded-2xl sm:rounded-full font-bold flex items-center gap-2 ${
                     settingsFeedback.type === "success"
                       ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
                       : "bg-rose-50 text-rose-800 border border-rose-200"
                   }`}
                 >
-                  <Flaticon
-                    name={settingsFeedback.type === "success" ? "check-circle" : "cross-circle"}
-                    className="text-xs"
-                  />
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-current/20 bg-white/70">
+                    <Flaticon
+                      name={settingsFeedback.type === "success" ? "check-circle" : "cross-circle"}
+                      className="text-[10px]"
+                    />
+                  </span>
                   <span>{settingsFeedback.text}</span>
                 </div>
               )}

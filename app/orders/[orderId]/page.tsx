@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import confetti from "canvas-confetti";
 import { Flaticon } from "@/components/ui/Flaticon";
 import { BrandLogoIcon } from "@/components/ui/BrandLogo";
 import { Order } from "@/types";
+import { downloadElementAsPng } from "@/lib/download-card-image";
+import { canBuyerModifyOrder, getBuyerModificationBlockedReason } from "@/lib/order-state-machine";
 
 const paymentLabels: Record<string, string> = {
   pending: "Menunggu Pembayaran",
@@ -30,13 +32,36 @@ export default function OrderTrackingPage() {
   const [error, setError] = useState("");
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [timeLeft, setTimeLeft] = useState<number>(15 * 60);
-  const [storeSettings, setStoreSettings] = useState<{ qris_image_url?: string; qris_merchant_name?: string } | null>(null);
+  const [storeSettings, setStoreSettings] = useState<{
+    qris_image_url?: string;
+    qris_merchant_name?: string;
+    admin_whatsapp?: string;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [hasContactedAdmin, setHasContactedAdmin] = useState(false);
   const [paymentProof, setPaymentProof] = useState<string | null>(null);
   const [isUploadingProof, setIsUploadingProof] = useState(false);
   const [proofUploadError, setProofUploadError] = useState("");
   const [uploadSuccessMsg, setUploadSuccessMsg] = useState("");
   const [previewProofModalOpen, setPreviewProofModalOpen] = useState(false);
+  const [isDownloadingQrisCard, setIsDownloadingQrisCard] = useState(false);
+  const [qrisDownloadError, setQrisDownloadError] = useState("");
+  const qrisCardRef = useRef<HTMLDivElement>(null);
+
+  const handleDownloadQrisCard = async () => {
+    if (!qrisCardRef.current || !order) return;
+    setIsDownloadingQrisCard(true);
+    setQrisDownloadError("");
+    try {
+      const safeOrderNumber = order.order_number.replace(/[^a-z0-9-]/gi, "-");
+      await downloadElementAsPng(qrisCardRef.current, `QRIS-${safeOrderNumber}.png`);
+    } catch (downloadError) {
+      console.error("Failed to download QRIS payment card:", downloadError);
+      setQrisDownloadError("Kartu QRIS belum dapat diunduh. Pastikan gambar QR sudah tampil, lalu coba lagi.");
+    } finally {
+      setIsDownloadingQrisCard(false);
+    }
+  };
 
   // Buyer edit & cancel state (for pending orders owned by this browser)
   const [isBuyerEditOpen, setIsBuyerEditOpen] = useState(false);
@@ -117,6 +142,19 @@ export default function OrderTrackingPage() {
       setTimeout(() => setUploadSuccessMsg(""), 5000);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Terjadi kesalahan saat upload bukti";
+      if (msg.toLowerCase().includes("status pembayaran sudah final")) {
+        try {
+          const latestRes = await fetch(`/api/orders/${encodeURIComponent(targetOrder.id)}`, { cache: "no-store" });
+          const latestData = await latestRes.json();
+          if (latestRes.ok && latestData.order) {
+            setOrder(latestData.order);
+            setPaymentProof(latestData.order.payment_proof_url || null);
+          }
+          localStorage.removeItem(`karika_proof_${orderId}`);
+        } catch {}
+        setProofUploadError("");
+        return;
+      }
       setProofUploadError(msg);
       console.error("Payment proof upload error:", err);
     } finally {
@@ -189,8 +227,17 @@ export default function OrderTrackingPage() {
         if (!r.ok) throw new Error(d.error || "Pesanan tidak ditemukan.");
         if (active) {
           setOrder(d.order);
-          if (d.order.payment_proof_url && !paymentProof) {
-            setPaymentProof(d.order.payment_proof_url);
+          try {
+            setHasContactedAdmin(Boolean(localStorage.getItem(`karika_admin_confirmation_sent_${d.order.id}`)));
+          } catch {}
+          if (d.order.payment_proof_url || d.order.payment_proof_uploaded_at) {
+            setPaymentProof(d.order.payment_proof_url || null);
+            setProofUploadError("");
+            try {
+              localStorage.removeItem(`karika_proof_${orderId}`);
+            } catch {}
+          } else if (d.order.payment_status === "settlement") {
+            setProofUploadError("");
           }
           // Sync with localStorage so catalog page shows active order tracking
           try {
@@ -302,14 +349,22 @@ export default function OrderTrackingPage() {
     return () => clearInterval(timer);
   }, [order?.payment_status]);
 
+  const buyerModificationBlockedReason = order
+    ? getBuyerModificationBlockedReason(order)
+    : null;
   const canBuyerModify =
+    order !== null &&
+    order.customer_name !== undefined &&
+    canBuyerModifyOrder(order);
+
+  const showBuyerModificationNotice =
     Boolean(order) &&
     order?.customer_name !== undefined &&
-    order?.payment_status === "pending" &&
-    (order?.delivery_status || "pending") === "pending";
+    (order?.payment_status === "pending" || order?.payment_status === "settlement") &&
+    !canBuyerModify;
 
   const handleOpenBuyerEdit = async () => {
-    if (!order) return;
+    if (!order || !canBuyerModify) return;
     setBuyerActionError("");
     setBuyerEditForm({
       customer_name: order.customer_name || "",
@@ -372,8 +427,12 @@ export default function OrderTrackingPage() {
   };
 
   const handleBuyerCancelOrder = async () => {
-    if (!order) return;
-    if (!confirm("Apakah Anda yakin ingin membatalkan pesanan ini? Stok akan otomatis dikembalikan.")) {
+    if (!order || !canBuyerModify) return;
+    const isCod = order.payment_type === "cod" || order.payment_type === "cash";
+    const confirmationMessage = isCod
+      ? "Batalkan pesanan COD ini? Pesanan belum mulai disiapkan dan stok akan dikembalikan."
+      : "Batalkan pesanan QRIS ini? Jika Anda sudah transfer meski belum mengunggah bukti, jangan lanjutkan; hubungi admin untuk pemeriksaan pembayaran. Jika belum transfer, stok akan dikembalikan.";
+    if (!confirm(confirmationMessage)) {
       return;
     }
     setIsCancellingOrder(true);
@@ -411,6 +470,37 @@ export default function OrderTrackingPage() {
 
   const handleConfirmPayment = async () => {
     if (!order) return;
+
+    const adminPhone = (storeSettings?.admin_whatsapp || "083122046357")
+      .replace(/\D/g, "")
+      .replace(/^0/, "62");
+    const directAdminChat = `https://wa.me/${adminPhone}`;
+    const isQris = order.payment_type === "qris";
+    const hasPersistedProof = Boolean(order.payment_proof_url || order.payment_proof_uploaded_at);
+    const isAlreadyConfirmed = order.payment_status === "settlement";
+    const contactKey = `karika_admin_confirmation_sent_${order.id}`;
+
+    let alreadyContacted = false;
+    try {
+      alreadyContacted = Boolean(localStorage.getItem(contactKey));
+    } catch {}
+    if (alreadyContacted) {
+      setHasContactedAdmin(true);
+      window.open(directAdminChat, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    try {
+      localStorage.setItem(contactKey, "1");
+    } catch {}
+    setHasContactedAdmin(true);
+
+    // First confirmation opens the template; later contacts open a blank admin chat.
+    if (hasPersistedProof || isAlreadyConfirmed || !isQris || !paymentProof) {
+      window.open(wa, "_blank", "noopener,noreferrer");
+      return;
+    }
+    // Upload a locally selected QRIS receipt before opening the first confirmation template.
     
     setProofUploadError("");
     setIsUploadingProof(true);
@@ -450,6 +540,25 @@ export default function OrderTrackingPage() {
       }, 500);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Terjadi kesalahan saat upload";
+      if (msg.toLowerCase().includes("status pembayaran sudah final")) {
+        try {
+          const latestRes = await fetch(`/api/orders/${encodeURIComponent(order.id)}`, { cache: "no-store" });
+          const latestData = await latestRes.json();
+          if (latestRes.ok && latestData.order) {
+            setOrder(latestData.order);
+            setPaymentProof(latestData.order.payment_proof_url || null);
+            try {
+              localStorage.removeItem(`karika_proof_${orderId}`);
+            } catch {}
+          }
+        } catch {}
+        setProofUploadError("");
+        const adminPhone = (storeSettings?.admin_whatsapp || "083122046357")
+          .replace(/\D/g, "")
+          .replace(/^0/, "62");
+        window.open(`https://wa.me/${adminPhone}`, "_blank", "noopener,noreferrer");
+        return;
+      }
       setProofUploadError(msg);
       console.error("Payment confirmation error:", err);
     } finally {
@@ -465,7 +574,9 @@ export default function OrderTrackingPage() {
 
   const wa = order
     ? (() => {
-        const adminPhone = "6283122046357";
+        const adminPhone = (storeSettings?.admin_whatsapp || "083122046357")
+          .replace(/\D/g, "")
+          .replace(/^0/, "62");
         const isSettled = order.payment_status === "settlement";
         const isCod = order.payment_type === "cod" || order.payment_type === "cash";
         const paymentLabel =
@@ -601,7 +712,7 @@ Mohon segera di-ACC dan diproses kurir pengantarannya ya Admin. Terima kasih ban
               </p>
               <div className="pt-1">
                 <a
-                  href={`https://wa.me/${(storeSettings as { admin_whatsapp?: string } | null)?.admin_whatsapp?.replace(/\D/g, "").replace(/^0/, "62") || "6283122046357"}?text=${encodeURIComponent(`Halo Admin D'Oleh-Oleh Dieng, saya ingin menanyakan detail pesanan #${order.order_number}.`)}`}
+                  href={`https://wa.me/${(storeSettings as { admin_whatsapp?: string } | null)?.admin_whatsapp?.replace(/\D/g, "").replace(/^0/, "62") || "6283122046357"}`}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition"
@@ -657,10 +768,10 @@ Mohon segera di-ACC dan diproses kurir pengantarannya ya Admin. Terima kasih ban
                     </div>
                     <div className="mt-4 rounded-2xl bg-white border-2 border-rose-100 p-4 shadow-sm">
                       <p className="text-sm text-slate-700 leading-relaxed">
-                        Maaf Kak, pesanan Anda dengan nomor <strong>#{order.order_number}</strong> telah dibatalkan oleh Admin Dioleh - oleh Dieng. Hal ini biasanya terjadi jika ada kendala pada stok barang, lokasi pengantaran di luar jangkauan (lebih dari 8km), atau permintaan pembatalan.
+                        Pesanan ini telah dibatalkan. Hubungi admin jika ingin mengetahui alasannya, atau buat pesanan baru melalui Pesan Ulang.
                       </p>
-                      <p className="mt-3 text-[11px] text-slate-500 italic">
-                        *Jika ini adalah kesalahan, silakan hubungi admin via WhatsApp untuk memulihkan pesanan Anda.
+                      <p className="mt-3 text-[11px] text-slate-500">
+                        Nomor pesanan: <strong>#{order.order_number}</strong>
                       </p>
                       <div className="mt-4 flex flex-wrap gap-2">
                         <a
@@ -922,7 +1033,7 @@ Terima kasih Mas ${order.courier_name}!`;
                     </p>
 
                     {/* Official Styled QRIS Card */}
-                    <div className="mt-5 overflow-hidden rounded-2xl border-2 border-red-500/20 bg-white shadow-lg text-left">
+                    <div ref={qrisCardRef} className="mt-5 overflow-hidden rounded-2xl border-2 border-red-500/20 bg-white shadow-lg text-left">
                       {/* Red QRIS Banner */}
                       <div className="bg-gradient-to-r from-red-600 to-rose-700 px-4 py-2.5 text-white flex items-center justify-between">
                         <div className="flex items-center gap-2">
@@ -1040,9 +1151,32 @@ Terima kasih Mas ${order.courier_name}!`;
                       </div>
                     </div>
 
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={handleDownloadQrisCard}
+                        disabled={isDownloadingQrisCard || (!storeSettings?.qris_image_url && !qrDataUrl)}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#d94b24] bg-[#E25C00] px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#c84f00] disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Flaticon name={isDownloadingQrisCard ? "spinner" : "download"} className={isDownloadingQrisCard ? "animate-spin" : ""} />
+                        <span>{isDownloadingQrisCard ? "Menyiapkan gambar..." : "Unduh Kartu QRIS"}</span>
+                      </button>
+                      {qrisDownloadError && (
+                        <p role="alert" className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                          {qrisDownloadError}
+                        </p>
+                      )}
+                    </div>
+
                     <div className="mt-5 space-y-3">
 
-                      {/* Area Upload Bukti Transfer QRIS */}
+                      {/* Bukti yang sudah tersimpan tidak bisa diganti karena status pembayaran bisa sudah final. */}
+                      {order.payment_proof_url || order.payment_proof_uploaded_at ? (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-left text-xs text-emerald-900">
+                          <p className="font-bold">Bukti transfer sudah tersimpan.</p>
+                          <p className="mt-1">Untuk menanyakan pesanan, gunakan tombol Chat Admin di bawah.</p>
+                        </div>
+                      ) : (
                       <div className="rounded-2xl border-2 border-dashed border-amber-300 bg-amber-50/70 p-4 text-left space-y-2.5">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
@@ -1102,6 +1236,7 @@ Terima kasih Mas ${order.courier_name}!`;
                           </div>
                         )}
                       </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1240,7 +1375,7 @@ Terima kasih Mas ${order.courier_name}!`;
 
                 {/* Single Unified WhatsApp Confirmation CTA */}
                 <div className="pt-2">
-                  {proofUploadError && (
+                  {proofUploadError && !order.payment_proof_url && !order.payment_proof_uploaded_at && order.payment_status !== "settlement" && (
                     <div className="mb-3 rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
                       <Flaticon name="exclamation" className="text-sm shrink-0 mt-0.5" />
                       <span>{proofUploadError}</span>
@@ -1260,11 +1395,9 @@ Terima kasih Mas ${order.courier_name}!`;
                       <>
                         <Flaticon name="whatsapp" variant="brands" className="text-base" />
                         <span>
-                          {order.payment_type === "cod" || order.payment_type === "cash"
-                            ? "Hubungi Admin via WhatsApp (0831-2204-6357)"
-                            : order.payment_proof_url || paymentProof
-                            ? "Konfirmasi Pembayaran & Kirim Bukti ke Admin WhatsApp (0831-2204-6357)"
-                            : "Konfirmasi Pembayaran ke Admin WhatsApp (0831-2204-6357)"}
+                        {hasContactedAdmin
+                          ? "Chat WA ke Admin"
+                          : "Konfirmasi Pesanan ke Admin"}
                         </span>
                       </>
                     )}
@@ -1272,6 +1405,15 @@ Terima kasih Mas ${order.courier_name}!`;
                   <p className="mt-2 text-center text-xs text-[#85857c]">
                     Admin toko akan langsung mengecek kesiapan paket dan mengabari kurir pengantar.
                   </p>
+
+                  {showBuyerModificationNotice && (
+                    <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-left text-xs text-amber-950">
+                      <p className="font-bold">Pesanan tidak dapat diedit atau dibatalkan dari halaman ini.</p>
+                      <p className="mt-1 leading-relaxed">
+                        {buyerModificationBlockedReason || "Hubungi admin melalui tombol WhatsApp di atas jika perlu mengubah pesanan."}
+                      </p>
+                    </div>
+                  )}
 
                   {canBuyerModify && (
                     <div className="mt-4 pt-4 border-t border-[#efeee9] grid grid-cols-1 sm:grid-cols-2 gap-2.5">

@@ -1,7 +1,8 @@
 /**
- * Versioned PostgreSQL Migration Runner (Neon / PostgreSQL)
+ * Versioned PostgreSQL Migration Runner
  * Usage: node scripts/migrate.js
- * Reads DATABASE_URL from environment (or .env.local in development).
+ * Reads SUPABASE_DATABASE_URL (preferred) or DATABASE_URL from environment
+ * (or .env.local in development).
  */
 
 const fs = require("fs");
@@ -30,9 +31,9 @@ function loadEnvLocal() {
 
 async function runMigrations() {
   loadEnvLocal();
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
   if (!databaseUrl) {
-    console.error("[migrate] ERROR: DATABASE_URL is not set.");
+    console.error("[migrate] ERROR: SUPABASE_DATABASE_URL or DATABASE_URL is not set.");
     process.exit(1);
   }
 

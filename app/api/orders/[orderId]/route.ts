@@ -20,6 +20,11 @@ import {
   isValidOrderStatus,
 } from "@/lib/order-state-machine";
 import { parseJsonBodyWithLimit } from "@/lib/validation";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
+
+const privateOrderHeaders = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
+};
 
 export async function GET(
   req: NextRequest,
@@ -27,28 +32,38 @@ export async function GET(
 ) {
   try {
     const { orderId } = await params;
+    const isAdmin = await verifyAdminSessionFromRequest(req);
+    if (!isAdmin) {
+      const rate = await checkRateLimit(`order-lookup:${extractClientIp(req)}`, 1800, 5 * 60 * 1000);
+      if (!rate.allowed) {
+        return NextResponse.json(
+          { error: rate.storeUnavailable ? "Layanan pelacakan sementara tidak tersedia." : "Terlalu banyak permintaan pelacakan. Coba lagi beberapa menit lagi." },
+          { status: rate.storeUnavailable ? 503 : 429, headers: privateOrderHeaders }
+        );
+      }
+    }
+
     const order = await getOrderById(orderId);
 
     if (!order) {
-      return NextResponse.json({ error: "Order not found" }, { status: 404 });
+      return NextResponse.json({ error: "Order not found" }, { status: 404, headers: privateOrderHeaders });
     }
 
-    const isAdmin = await verifyAdminSessionFromRequest(req);
     if (isAdmin) {
-      return NextResponse.json({ order: toAdminOrderDetail(order) });
+      return NextResponse.json({ order: toAdminOrderDetail(order) }, { headers: privateOrderHeaders });
     }
 
     const isOwner = verifyOrderOwnershipFromRequest(req, order);
     if (isOwner) {
-      return NextResponse.json({ order: toBuyerOrderDetail(order) });
+      return NextResponse.json({ order: toBuyerOrderDetail(order) }, { headers: privateOrderHeaders });
     }
 
     // Unverified public caller: return minimal non-PII status summary only
-    return NextResponse.json({ order: toPublicOrderSummary(order) });
+    return NextResponse.json({ order: toPublicOrderSummary(order) }, { headers: privateOrderHeaders });
   } catch (error: unknown) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Internal server error" },
-      { status: 500 }
+      { status: 500, headers: privateOrderHeaders }
     );
   }
 }
@@ -245,14 +260,9 @@ export async function DELETE(
       return NextResponse.json({ success: true, message: "Pesanan berhasil dihapus permanen." });
     }
 
-    if (existing.payment_status !== "pending" || (existing.delivery_status || "pending") !== "pending") {
-      return NextResponse.json(
-        { error: "Pesanan hanya dapat dibatalkan sebelum pembayaran lunas dan sebelum diproses kurir." },
-        { status: 409 }
-      );
-    }
-
-    const cancelled = await cancelOrder(existing.id, "Dibatalkan oleh pembeli");
+    const cancelled = await cancelOrder(existing.id, "Dibatalkan oleh pembeli", {
+      buyerInitiated: true,
+    });
     return NextResponse.json({
       success: true,
       message: "Pesanan berhasil dibatalkan dan stok dikembalikan.",

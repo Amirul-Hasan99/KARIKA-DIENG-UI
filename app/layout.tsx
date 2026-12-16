@@ -18,8 +18,31 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://di-oleh-oleh.vercel.app"),
   title: "D'Oleh-Oleh Dieng — Oleh-Oleh Wonosobo & Manisan Carica Asli",
   description: "Pesan oleh-oleh khas Dieng dan Wonosobo: Carica, Mie Ongklok, Keripik Tempe Kemul, dan Opak Singkong. Pengantaran hingga radius 8 km dari Titik 0 Dieng.",
+  openGraph: {
+    type: "website",
+    locale: "id_ID",
+    url: "https://di-oleh-oleh.vercel.app",
+    siteName: "D'Oleh-Oleh Dieng",
+    title: "D'Oleh-Oleh Dieng — Oleh-Oleh Wonosobo & Manisan Carica Asli",
+    description: "Pesan oleh-oleh khas Dieng dan Wonosobo, diantar hingga radius 8 km dari Titik 0 Dieng.",
+    images: [
+      {
+        url: "/icon-d-oleh2.png",
+        width: 512,
+        height: 512,
+        alt: "Logo D'Oleh-Oleh Dieng dengan latar hijau",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "D'Oleh-Oleh Dieng — Oleh-Oleh Wonosobo",
+    description: "Pesan oleh-oleh khas Dieng dan Wonosobo.",
+    images: ["/icon-d-oleh2.png"],
+  },
   icons: {
     icon: [
       { url: "/icon-d-oleh2.png", type: "image/png", sizes: "256x256" },
@@ -34,7 +57,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
-  themeColor: "#D97706",
+  themeColor: "#164B35",
 };
 
 export default function RootLayout({

@@ -66,7 +66,10 @@ export function formatRupiah(amount: number): string {
 
 export function generateOrderNumber(tableNumber: string): string {
   const dateStr = new Date().toISOString().slice(2, 10).replace(/-/g, "");
-  const randomSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
+  const randomBytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
+  const randomSuffix = Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
   const cleanTable = tableNumber.replace(/[^a-zA-Z0-9]/g, "");
   return `GC-${dateStr}-${cleanTable}-${randomSuffix}`;
 }

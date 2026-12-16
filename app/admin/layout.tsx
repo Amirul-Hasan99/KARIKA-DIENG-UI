@@ -30,7 +30,7 @@ export default function AdminLayout({
     let isMounted = true;
     const verifySession = async () => {
       try {
-        const res = await fetch("/api/admin/orders", {
+        const res = await fetch("/api/admin/session", {
           method: "GET",
           headers: { "Cache-Control": "no-cache" },
           cache: "no-store",

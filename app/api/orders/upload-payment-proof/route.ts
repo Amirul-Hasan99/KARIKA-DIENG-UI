@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
-import { getOrderById, updateOrderPaymentProof } from "@/lib/order-store";
+import { CheckoutConflictError, getOrderById, updateOrderPaymentProof } from "@/lib/order-store";
 import { verifyAdminSessionFromRequest } from "@/lib/auth";
 import { toBuyerOrderDetail, verifyOrderOwnershipFromRequest } from "@/lib/order-auth";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
@@ -78,7 +78,7 @@ export async function POST(req: NextRequest) {
 
     let finalProofUrl = img.normalizedDataUrl;
 
-    // Locally in dev, optionally mirror large files to disk; in production always persist Data URL in Neon DB.
+    // Locally in dev, optionally mirror large files to disk; in production persist the Data URL in PostgreSQL.
     if (process.env.NODE_ENV !== "production" && !process.env.VERCEL && img.buffer.length >= 2500000) {
       try {
         const uploadsDir = path.join(process.cwd(), "public", "uploads", "payment-proof");
@@ -95,20 +95,23 @@ export async function POST(req: NextRequest) {
     }
 
     const updated = await updateOrderPaymentProof(order.id, finalProofUrl);
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Status pesanan berubah. Muat ulang halaman lalu hubungi admin jika bukti belum tersimpan." },
+        { status: 409 }
+      );
+    }
 
     return NextResponse.json({
       success: true,
       message: "Bukti pembayaran berhasil disimpan ke sistem pesanan",
       proofUrl: finalProofUrl,
-      order: toBuyerOrderDetail(
-        updated || {
-          ...order,
-          payment_proof_url: finalProofUrl,
-          payment_proof_uploaded_at: new Date().toISOString(),
-        }
-      ),
+      order: toBuyerOrderDetail(updated),
     });
   } catch (err) {
+    if (err instanceof CheckoutConflictError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     console.error("[upload-payment-proof] Error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Gagal menyimpan bukti pembayaran" },

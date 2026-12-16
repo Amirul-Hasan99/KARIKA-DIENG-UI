@@ -1,10 +1,10 @@
 /**
- * Rate Limiter - Production-Safe with Atomic Neon PostgreSQL Backend
+ * Rate Limiter - Production-Safe with Atomic PostgreSQL Backend
  * Fails closed in production if the rate-limit store is unavailable.
  */
 
 import { NextRequest } from "next/server";
-import { getNeonSql } from "@/lib/db";
+import { getDatabaseSql } from "@/lib/db";
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -31,7 +31,7 @@ export function extractClientIp(request: Request | NextRequest): string {
 
 /**
  * Atomically check and increment rate limit for a key (e.g. "login:1.2.3.4").
- * In production, fails closed if Neon PostgreSQL is unavailable.
+ * In production, fails closed if PostgreSQL is unavailable.
  */
 export async function checkRateLimit(
   key: string,
@@ -41,7 +41,7 @@ export async function checkRateLimit(
   const normalizedKey = key.slice(0, 120);
   const now = Date.now();
   const nextResetAt = now + windowMs;
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
 
   if (!sql) {
     if (process.env.NODE_ENV === "production") {
@@ -99,7 +99,7 @@ export async function checkRateLimit(
 export async function resetRateLimit(key: string): Promise<void> {
   const normalizedKey = key.slice(0, 120);
   memoryStore.delete(normalizedKey);
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) return;
 
   try {
@@ -113,7 +113,7 @@ export async function resetRateLimit(key: string): Promise<void> {
  * Clean up expired rate limit entries
  */
 export async function cleanupExpiredRateLimits(): Promise<void> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) return;
 
   const now = Date.now();

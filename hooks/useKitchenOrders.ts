@@ -7,6 +7,7 @@ import { playKitchenChime } from "@/lib/utils";
 export function useKitchenOrders() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [ordersLoadError, setOrdersLoadError] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const prevOrderCountRef = useRef<number>(0);
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
@@ -19,7 +20,7 @@ export function useKitchenOrders() {
       if (isMutatingRef.current) return;
       if (res.ok) {
         const data = await res.json();
-        if (data.orders) {
+        if (Array.isArray(data.orders)) {
           const fetchedOrders: Order[] = data.orders;
           let hasNewArrival = false;
           fetchedOrders.forEach((o) => {
@@ -39,15 +40,20 @@ export function useKitchenOrders() {
 
           prevOrderCountRef.current = fetchedOrders.length;
           setOrders(fetchedOrders);
-          setIsLoading(false);
         }
+        setOrdersLoadError(false);
+        setIsLoading(false);
+      } else {
+        setOrdersLoadError(true);
+        setIsLoading(false);
       }
     } catch {
-      // silent catch
+      setOrdersLoadError(true);
+      setIsLoading(false);
     }
   }, [soundEnabled]);
 
-  // Real-time updates via authoritative API polling (Neon PostgreSQL)
+  // Near-real-time updates via polling the authoritative PostgreSQL API
   useEffect(() => {
     void fetchOrdersApi();
 
@@ -122,6 +128,7 @@ export function useKitchenOrders() {
   return {
     orders,
     isLoading,
+    ordersLoadError,
     soundEnabled,
     setSoundEnabled,
     updateOrderStatus,

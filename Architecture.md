@@ -27,8 +27,8 @@ flowchart LR
   end
 
   subgraph Store["Persistence Layer"]
-    NEON[("Neon PostgreSQL (Single Source of Truth: orders, products, store_settings, rate_limits)")]
-    LOCAL[("Local JSON Fallback (dev only when DATABASE_URL unset)")]
+    POSTGRES[("PostgreSQL (Supabase via SUPABASE_DATABASE_URL; DATABASE_URL fallback)")]
+    LOCAL[("Local JSON Fallback (dev only when PostgreSQL URL unset)")]
   end
 
   WA["WhatsApp Deep-Link Bridge (wa.me)"]
@@ -39,9 +39,9 @@ flowchart LR
   ADM -->|"Polling 2.5s + Tab Focus Sync"| MW --> API_ADM
   DEL -->|"2-State PATCH (Dalam Pengiriman / Terkirim)"| MW --> API_ORD
   ADM -->|"CRUD Produk & Upload Foto"| MW --> API_PROD
-  API_ORD --> NEON
-  API_PROD --> NEON
-  API_ADM --> NEON
+  API_ORD --> POSTGRES
+  API_PROD --> POSTGRES
+  API_ADM --> POSTGRES
   API_ORD -.->|"Dev fallback"| LOCAL
 ```
 
@@ -89,7 +89,7 @@ stateDiagram-v2
    - Retry dengan `Idempotency-Key` sama tetapi payload berbeda ditolak dengan `409 Conflict`.
    - `localStorage` (`karika_active_order`) hanya menyimpan metadata pelacakan non-PII (`orderId`, `orderNumber`, `totalAmount`, `paymentType`, status).
 2. Pembeli memilih file gambar struk pada `Form Upload Bukti Struk Transfer Pembeli`. Client mengompresi gambar ke JPEG (`maxDim: 1200px`, kualitas `0.82`).
-3. `POST /api/orders/upload-payment-proof` memverifikasi kepemilikan pesanan (cookie `HttpOnly` atau sesi admin), rate limit, ukuran payload, serta **magic bytes** biner asli (`JPG`/`PNG`/`WebP`) sebelum menyimpan ke kolom `payment_proof_url` dan `payment_proof_uploaded_at` pada tabel `orders` di Neon PostgreSQL.
+3. `POST /api/orders/upload-payment-proof` memverifikasi kepemilikan pesanan (cookie `HttpOnly` atau sesi admin), rate limit, ukuran payload, serta **magic bytes** biner asli (`JPG`/`PNG`/`WebP`) sebelum menyimpan ke kolom `payment_proof_url` dan `payment_proof_uploaded_at` pada tabel `orders` di PostgreSQL.
 4. Pembayaran QRIS hanya berstatus `settlement` setelah admin terotorisasi memverifikasi bukti transfer melalui `POST /api/orders/confirm-cash`.
 
 ---
@@ -100,7 +100,7 @@ stateDiagram-v2
 - **Data Minimization:** `GET /api/orders/[orderId]` mengembalikan ringkasan non-PII (`requires_verification: true`) untuk pemanggil publik tanpa cookie kepemilikan. `GET /api/settings` menyembunyikan daftar kurir dan nomor teleponnya dari pemanggil non-admin.
 - **Integritas Stok & State Machine:** `POST /api/orders/checkout` menggunakan transaksi PostgreSQL (`SELECT ... FOR UPDATE` + pengurangan `stock_qty` atomik + kalkulasi harga dari DB). `POST /api/orders/cancel` mengembalikan stok secara idempoten (`stock_restored`). Transisi status pembayaran dan pengiriman divalidasi oleh `lib/order-state-machine.ts`.
 - **Migrasi Database Berversi:** Skema dikelola di `migrations/` (`001_initial_schema.sql`, `002_security_and_constraints.sql`, `003_stock_reserved_and_idempotency.sql`) melalui `npm run db:migrate` (`scripts/migrate.js`), bukan DDL saat runtime request.
-  - *Backup sebelum migrasi:* Buat branch/snapshot di Neon Console atau jalankan `pg_dump "$DATABASE_URL" > backup_pre_migrate.sql`.
+  - *Backup sebelum migrasi:* Buat snapshot di dashboard penyedia PostgreSQL atau jalankan `pg_dump "$SUPABASE_DATABASE_URL" > backup_pre_migrate.sql`.
   - *Rollback manual bila diperlukan:* Hapus constraint/index/kolom baru (`DROP INDEX IF EXISTS idx_orders_idempotency_key; ALTER TABLE orders DROP COLUMN IF EXISTS idempotency_key, DROP COLUMN IF EXISTS stock_reserved, DROP COLUMN IF EXISTS stock_restored, DROP COLUMN IF EXISTS access_token_hash;`) lalu hapus baris versi terkait dari `schema_migrations`.
 - **Rencana Upgrade Next.js 16:** Aplikasi saat ini berjalan pada Next.js `15.5.29` dengan `middleware.ts`. Saat upgrade ke Next.js 16: (1) perbarui `next`, `react`, `react-dom`, dan `eslint-config-next` ke v16 secara bersamaan; (2) migrasikan `middleware.ts` menjadi `proxy.ts` dengan export `proxy()`; (3) verifikasi seluruh `params`/`cookies`/`headers` async APIs dan jalankan `npx tsc --noEmit`, `npm run lint`, `npm run build`, serta `npm test`.
 

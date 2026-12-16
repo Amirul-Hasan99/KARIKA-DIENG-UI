@@ -1,23 +1,31 @@
-import { neon } from "@neondatabase/serverless";
 import { Pool, PoolClient } from "pg";
 
+type SqlTag = <T = Record<string, unknown>>(
+  strings: TemplateStringsArray,
+  ...values: unknown[]
+) => Promise<T[]>;
+
 declare global {
-  var __neonSql: ReturnType<typeof neon> | undefined;
+  var __dbSql: SqlTag | undefined;
   var __pgPool: Pool | undefined;
-  var __neonReachable: boolean | undefined;
-  var __neonInitAttempted: boolean | undefined;
+  var __databaseReachable: boolean | undefined;
+  var __dbInitAttempted: boolean | undefined;
+  var __dbCircuitOpenUntil: number | undefined;
+  var __dbCircuitErrorCode: string | undefined;
 }
 
 function getValidDatabaseUrl(): string | null {
-  const connectionString = process.env.DATABASE_URL;
+  // Keep DATABASE_URL as a backwards-compatible fallback. Set
+  // SUPABASE_DATABASE_URL locally or in Vercel to switch providers gradually.
+  const connectionString = process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
   if (
     !connectionString ||
     connectionString.includes("placeholder") ||
     connectionString.includes("YOUR_DATABASE_PASSWORD")
   ) {
-    if (!global.__neonInitAttempted) {
-      console.warn("[db] DATABASE_URL is not configured.");
-      global.__neonInitAttempted = true;
+    if (!global.__dbInitAttempted) {
+      console.warn("[db] SUPABASE_DATABASE_URL or DATABASE_URL is not configured.");
+      global.__dbInitAttempted = true;
     }
     return null;
   }
@@ -25,25 +33,45 @@ function getValidDatabaseUrl(): string | null {
 }
 
 /**
- * Returns the Neon HTTP sql tagged-template function, or null if unavailable.
- * Strictly uses process.env.DATABASE_URL.
+ * Returns a tagged-template SQL helper backed by node-postgres. This supports
+ * PostgreSQL connection strings, including Supabase's transaction pooler for
+ * serverless deployments.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function getNeonSql(): any {
-  if (!global.__neonSql) {
-    const connectionString = getValidDatabaseUrl();
-    if (!connectionString) return null;
+export function getDatabaseSql(): SqlTag | null {
+  if (global.__dbSql) return global.__dbSql;
+  if (!getValidDatabaseUrl()) return null;
+
+  global.__dbSql = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    let text = strings[0] || "";
+    for (let index = 0; index < values.length; index += 1) {
+      text += `$${index + 1}${strings[index + 1] || ""}`;
+    }
+    if (global.__dbCircuitOpenUntil && Date.now() < global.__dbCircuitOpenUntil) {
+      const blocked = new Error("Database connection is paused after repeated authentication failures.") as Error & { code?: string };
+      blocked.code = global.__dbCircuitErrorCode || "ECIRCUITBREAKER";
+      throw blocked;
+    }
 
     try {
-      global.__neonSql = neon(connectionString);
-      global.__neonReachable = true;
-    } catch (err) {
-      console.warn("[db] Failed to initialize neon sql client:", err instanceof Error ? err.message : err);
-      global.__neonReachable = false;
-      return null;
+      const result = await getPgPool()!.query(text, values);
+      global.__databaseReachable = true;
+      global.__dbCircuitOpenUntil = undefined;
+      global.__dbCircuitErrorCode = undefined;
+      return result.rows;
+    } catch (error) {
+      global.__databaseReachable = false;
+      const details = error as { code?: unknown; message?: unknown };
+      const code = String(details?.code || "");
+      const message = String(details?.message || "");
+      if (code === "28P01" || /ECIRCUITBREAKER|too many authentication failures/i.test(message)) {
+        global.__dbCircuitOpenUntil = Date.now() + 5 * 60 * 1000;
+        global.__dbCircuitErrorCode = code === "28P01" ? "28P01" : "ECIRCUITBREAKER";
+      }
+      throw error;
     }
-  }
-  return global.__neonSql;
+  }) as unknown as SqlTag;
+  return global.__dbSql;
 }
 
 /**
@@ -56,7 +84,9 @@ export function getPgPool(): Pool | null {
 
     global.__pgPool = new Pool({
       connectionString,
-      max: 5,
+      // Vercel instances are short-lived and horizontally scaled. Keep each
+      // instance's local pool small; local development can use a few clients.
+      max: process.env.NODE_ENV === "production" ? 1 : 5,
       idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 6_000,
     });
@@ -72,7 +102,7 @@ export async function withPgTransaction<T>(
 ): Promise<T> {
   const pool = getPgPool();
   if (!pool) {
-    throw new Error("DATABASE_URL belum dikonfigurasi.");
+    throw new Error("SUPABASE_DATABASE_URL atau DATABASE_URL belum dikonfigurasi.");
   }
 
   const client = await pool.connect();
@@ -97,6 +127,6 @@ export async function withPgTransaction<T>(
  * Schema DDL is managed via versioned SQL migrations in `migrations/` (`npm run db:migrate`).
  * Retained as a no-op for backward compatibility with existing callers.
  */
-export async function ensureNeonTables(): Promise<void> {
+export async function ensureDatabaseSchema(): Promise<void> {
   return;
 }

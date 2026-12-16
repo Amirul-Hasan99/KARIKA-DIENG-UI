@@ -1,8 +1,8 @@
 const { Pool } = require('pg');
 
-const connectionString = process.env.DATABASE_URL;
+const connectionString = process.env.SUPABASE_DATABASE_URL || process.env.DATABASE_URL;
 if (!connectionString) {
-  console.error('Error: DATABASE_URL environment variable is required.');
+  console.error('Error: SUPABASE_DATABASE_URL or DATABASE_URL environment variable is required.');
   process.exit(1);
 }
 
@@ -56,7 +56,7 @@ async function main() {
     console.log('Indexes ready!');
 
     const countRes = await client.query('SELECT COUNT(*) FROM orders');
-    console.log('Total orders in Neon DB:', countRes.rows[0].count);
+    console.log('Total orders in PostgreSQL:', countRes.rows[0].count);
   } finally {
     client.release();
     await pool.end();

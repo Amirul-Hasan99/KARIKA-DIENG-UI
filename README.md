@@ -31,7 +31,7 @@ Sistem E-Commerce & Manajemen Pengantaran Lokal untuk **D'Oleh-Oleh Dieng** — 
 
 - **Framework:** Next.js 15 (App Router), React 19, TypeScript 5
 - **Styling:** Tailwind CSS 3 (`Plus Jakarta Sans` + `JetBrains Mono`)
-- **Database & Persistence:** Neon Serverless PostgreSQL (`@neondatabase/serverless`) + local JSON cache fallback untuk dev
+- **Database & Persistence:** PostgreSQL via `pg` (Supabase preferred through `SUPABASE_DATABASE_URL`, with `DATABASE_URL` as fallback) + local JSON cache fallback untuk dev
 - **Security:** HMAC-SHA256 Admin Session Cookie (`dioleh2_admin_session`), Rate Limiting, Security Headers (`X-Frame-Options`, `nosniff`, `HSTS`)
 - **Deployment:** Vercel
 
@@ -71,7 +71,8 @@ Buat file `.env.local` pada root proyek untuk pengembangan lokal (dan atur di Ve
 
 | Variabel | Wajib | Keterangan |
 | :--- | :---: | :--- |
-| `DATABASE_URL` | Ya | Connection string Neon PostgreSQL (`postgresql://...`) |
+| `SUPABASE_DATABASE_URL` | Disarankan | URL PostgreSQL Supabase. Gunakan Transaction Pooler pada Vercel. Jika diisi, variabel ini diprioritaskan. |
+| `DATABASE_URL` | Ya jika URL Supabase kosong | URL PostgreSQL cadangan/legacy (`postgresql://...`) |
 | `ADMIN_USERNAME` | Ya | Username login panel `/admin` |
 | `ADMIN_PASSWORD` | Ya | Password login panel `/admin` |
 | `ADMIN_SESSION_SECRET` | Ya | Secret minimal 32 karakter untuk signing HMAC-SHA256 cookie |
@@ -86,14 +87,18 @@ Buat file `.env.local` pada root proyek untuk pengembangan lokal (dan atur di Ve
 # 1. Instal dependensi
 npm install
 
-# 2. Jalankan server pengembangan lokal (http://localhost:3000)
+# 2. Siapkan skema dan data produk awal pada database Supabase di .env.local
+npm run db:migrate
+npm run db:seed:products
+
+# 3. Jalankan server pengembangan lokal (http://localhost:3000)
 npm run dev
 
-# 3. Pemeriksaan tipe TypeScript & Lint
+# 4. Pemeriksaan tipe TypeScript & Lint
 npx tsc --noEmit
 npm run lint
 
-# 4. Build produksi
+# 5. Build produksi
 npm run build
 npm run start
 ```
@@ -105,4 +110,4 @@ npm run start
 1. Pastikan seluruh perubahan sudah lolos `npx tsc --noEmit`, `npm run lint`, dan `npm run build`.
 2. Push ke branch `main` di GitHub (atau jalankan `push.bat` di Windows).
 3. Vercel akan otomatis melakukan build dan menerbitkan aplikasi ke **https://di-oleh-oleh.vercel.app**.
-4. Pastikan environment variables (`DATABASE_URL`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`) telah terkonfigurasi di dashboard Vercel Project Settings.
+4. Pastikan environment variables (`SUPABASE_DATABASE_URL` atau `DATABASE_URL`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`) telah terkonfigurasi di dashboard Vercel Project Settings.

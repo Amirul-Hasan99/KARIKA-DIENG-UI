@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { Courier } from "@/types";
 import { DEFAULT_COURIERS } from "./couriers";
-import { getNeonSql, ensureNeonTables } from "./db";
+import { getDatabaseSql, ensureDatabaseSchema } from "./db";
 
 export { DEFAULT_COURIERS };
 
@@ -128,11 +128,11 @@ function writeLocalSettingsSafe(settings: StoreSettings): void {
 }
 
 export async function getStoreSettings(): Promise<StoreSettings> {
-  // 1. Try Neon PostgreSQL first (authoritative in cloud production)
+  // 1. Try the configured PostgreSQL database first (authoritative in production)
   try {
-    await ensureNeonTables();
-    const sql = getNeonSql();
-    if (sql && global.__neonReachable !== false) {
+    await ensureDatabaseSchema();
+    const sql = getDatabaseSql();
+    if (sql && global.__databaseReachable !== false) {
       const rows: any = await sql`
         SELECT data FROM store_settings WHERE id = 'default' LIMIT 1;
       `;
@@ -144,7 +144,7 @@ export async function getStoreSettings(): Promise<StoreSettings> {
       }
     }
   } catch (err) {
-    console.warn("[settings] Neon read fallback:", err);
+    console.warn("[settings] PostgreSQL read fallback:", err);
   }
 
   // 2. Fallback to local file (development only)
@@ -171,11 +171,11 @@ export async function updateStoreSettings(updates: Partial<StoreSettings>): Prom
     updated_at: new Date().toISOString(),
   };
 
-  // 1. Persist to Neon PostgreSQL
+  // 1. Persist to the configured PostgreSQL database
   try {
-    await ensureNeonTables();
-    const sql = getNeonSql();
-    if (sql && global.__neonReachable !== false) {
+    await ensureDatabaseSchema();
+    const sql = getDatabaseSql();
+    if (sql && global.__databaseReachable !== false) {
       await sql`
         INSERT INTO store_settings (id, data, updated_at)
         VALUES ('default', ${JSON.stringify(updated)}::jsonb, NOW())
@@ -185,7 +185,7 @@ export async function updateStoreSettings(updates: Partial<StoreSettings>): Prom
       `;
     }
   } catch (err) {
-    console.error("[settings] Failed to save to Neon:", err);
+    console.error("[settings] Failed to save to PostgreSQL:", err);
     if (process.env.VERCEL || process.env.NODE_ENV === "production") {
       throw new Error("Gagal menyimpan pengaturan ke database cloud.");
     }

@@ -15,6 +15,7 @@ import {
 import { Flaticon } from "@/components/ui/Flaticon";
 import { BrandLogoIcon } from "@/components/ui/BrandLogo";
 import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
+import { ProductImageMeta, ProductStockBadge } from "@/components/ProductCardMeta";
 
 const featuredProducts = [
   {
@@ -81,6 +82,14 @@ const deliveryStatusText: Record<string, { label: string; color: string }> = {
   },
 };
 
+function getOrderStatusSignature(order: {
+  paymentStatus?: string;
+  orderStatus?: string;
+  deliveryStatus?: string;
+}) {
+  return `${order.paymentStatus || ""}:${order.orderStatus || ""}:${order.deliveryStatus || ""}`;
+}
+
 export default function HomePage() {
   const [activeOrder, setActiveOrder] = useState<any | null>(null);
   const [products, setProducts] = useState<KarikaProduct[]>(INITIAL_KARIKA_PRODUCTS);
@@ -109,7 +118,7 @@ export default function HomePage() {
     fetch("/api/products", { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => {
-        if (Array.isArray(d.products) && d.products.length > 0) {
+        if (Array.isArray(d.products)) {
           setProducts(d.products);
         }
       })
@@ -141,19 +150,45 @@ export default function HomePage() {
         const res = await fetch(`/api/orders/${encodeURIComponent(parsed.orderId)}`, {
           cache: "no-store",
         });
+        if (res.status === 404) {
+          localStorage.removeItem("karika_active_order");
+          setActiveOrder(null);
+          return;
+        }
         if (res.ok) {
           const data = await res.json();
           if (data.order) {
+            const nextPaymentStatus = data.order.payment_status;
+            const nextOrderStatus = data.order.order_status;
+            const nextDeliveryStatus = data.order.delivery_status || "pending";
+            const wasRestored =
+              parsed.paymentStatus === "failed" && nextPaymentStatus !== "failed";
+            const remainsRestored =
+              parsed.statusNotice === "restored" &&
+              nextPaymentStatus === "pending" &&
+              nextOrderStatus === "received" &&
+              nextDeliveryStatus === "pending";
             const updated = {
               orderId: data.order.id,
               orderNumber: data.order.order_number,
               totalAmount: data.order.total_amount,
               paymentType: data.order.payment_type,
-              paymentStatus: data.order.payment_status,
-              deliveryStatus: data.order.delivery_status || "pending",
+              paymentStatus: nextPaymentStatus,
+              orderStatus: nextOrderStatus,
+              deliveryStatus: nextDeliveryStatus,
+              statusNotice: wasRestored || remainsRestored ? "restored" : undefined,
+              dismissedForStatus: undefined as string | undefined,
               updatedAt: new Date().toISOString(),
             };
-            setActiveOrder(updated);
+            const dismissedForCurrentStatus =
+              nextPaymentStatus !== "failed" &&
+              parsed.dismissedForStatus === getOrderStatusSignature(updated);
+            if (dismissedForCurrentStatus) {
+              updated.dismissedForStatus = parsed.dismissedForStatus;
+              setActiveOrder(null);
+            } else {
+              setActiveOrder(updated);
+            }
             localStorage.setItem("karika_active_order", JSON.stringify(updated));
             return;
           }
@@ -168,7 +203,13 @@ export default function HomePage() {
   }, []);
 
   const dismissActiveOrder = () => {
-    localStorage.removeItem("karika_active_order");
+    if (activeOrder) {
+      const dismissed = {
+        ...activeOrder,
+        dismissedForStatus: getOrderStatusSignature(activeOrder),
+      };
+      localStorage.setItem("karika_active_order", JSON.stringify(dismissed));
+    }
     setActiveOrder(null);
   };
   return (
@@ -250,21 +291,41 @@ export default function HomePage() {
 
       {/* ACTIVE ORDER LIVE TRACKING BANNER (Device notification) */}
       {activeOrder && (
-        <aside aria-label="Status pesanan aktif" className="mx-auto max-w-7xl px-4 pt-4 sm:px-10">
-          <div className="rounded-2xl border-2 border-amber-400/40 bg-gradient-to-r from-[#fffcf2] via-white to-[#fbf9ed] p-4 sm:p-5 shadow-sm">
+        <aside role="status" aria-live="polite" aria-label="Status pesanan" className="mx-auto max-w-7xl px-4 pt-4 sm:px-10">
+          <div className={`rounded-2xl border-2 p-4 sm:p-5 shadow-sm ${
+            activeOrder.paymentStatus === "failed"
+              ? "border-rose-200 bg-gradient-to-r from-rose-50 via-white to-rose-50"
+              : activeOrder.statusNotice === "restored"
+                ? "border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50"
+                : "border-amber-400/40 bg-gradient-to-r from-[#fffcf2] via-white to-[#fbf9ed]"
+          }`}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#E25C00] px-2.5 py-0.5 text-[11px] font-black text-white">
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black text-white ${
+                    activeOrder.paymentStatus === "failed"
+                      ? "bg-rose-600"
+                      : activeOrder.statusNotice === "restored"
+                        ? "bg-emerald-700"
+                        : "bg-[#E25C00]"
+                  }`}>
                     <Flaticon name="bell-ring" variant="sr" className="text-xs" />
-                    PESANAN AKTIF
+                    {activeOrder.paymentStatus === "failed"
+                      ? "PESANAN DIBATALKAN"
+                      : activeOrder.statusNotice === "restored"
+                        ? "PESANAN DIPULIHKAN"
+                        : "PESANAN AKTIF"}
                   </span>
                   <span className="font-mono text-xs font-bold text-slate-800">
                     {activeOrder.orderNumber}
                   </span>
                 </div>
                 <p className="text-xs text-[#6a685e]">
-                  Pesanan a.n. <strong>{activeOrder.customerName || "Pembeli"}</strong> sedang dipantau langsung dari toko Dieng.
+                  {activeOrder.paymentStatus === "failed"
+                    ? "Pesanan ini dibatalkan. Buka detail untuk menghubungi admin atau membuat pesanan baru."
+                    : activeOrder.statusNotice === "restored"
+                      ? "Admin telah memulihkan pesanan ini dan mengembalikannya ke antrean toko."
+                      : `Pesanan a.n. ${activeOrder.customerName || "Pembeli"} sedang dipantau langsung dari toko Dieng.`}
                 </p>
               </div>
 
@@ -275,16 +336,23 @@ export default function HomePage() {
                     className="rounded-xl bg-[#292a23] hover:bg-black text-white font-bold text-xs gap-1.5"
                   >
                     <Flaticon name="qr" variant="sr" className="text-xs" />
-                    <span>Lihat Detail / Bayar QRIS</span>
+                    <span>{activeOrder.paymentStatus === "failed"
+                      ? "Lihat Status Pembatalan"
+                      : activeOrder.statusNotice === "restored"
+                        ? "Lihat Pesanan Dipulihkan"
+                        : "Lihat Detail / Bayar QRIS"}</span>
                   </Button>
                 </Link>
-                <button
-                  onClick={dismissActiveOrder}
-                  title="Sembunyikan dari landing page"
-                  className="rounded-xl border border-[#dedad0] bg-white p-2 text-xs text-[#7d7a70] hover:bg-[#f5f2e8]"
-                >
-                  <Flaticon name="cross" className="text-xs" />
-                </button>
+                {activeOrder.paymentStatus !== "failed" && (
+                  <button
+                    onClick={dismissActiveOrder}
+                    title="Sembunyikan notifikasi ini"
+                    aria-label="Sembunyikan notifikasi status pesanan"
+                    className="rounded-xl border border-[#dedad0] bg-white p-2 text-xs text-[#7d7a70] hover:bg-[#f5f2e8]"
+                  >
+                    <Flaticon name="cross" className="text-xs" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -337,16 +405,6 @@ export default function HomePage() {
                   <span>CHAT ADMIN</span>
                 </a>
 
-                <a href="#pilihan-favorit">
-                  <Button
-                    variant="outline"
-                    size="lg"
-                    className="h-12 sm:h-14 rounded-2xl border-[#dcd8ca] bg-white font-bold text-[#4f4d45] hover:bg-[#f4f2e9] gap-2 px-5 text-sm"
-                  >
-                    <span>Lihat Produk</span>
-                    <Flaticon name="arrow-small-down" variant="rr" className="text-sm" />
-                  </Button>
-                </a>
               </div>
             </div>
 
@@ -408,14 +466,11 @@ export default function HomePage() {
                         (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
                       }}
                     />
-                    <div className="absolute top-1.5 left-1.5 sm:top-3 sm:left-3 flex flex-wrap items-center gap-1 sm:gap-1.5">
-                      <Badge className="bg-black/85 text-white backdrop-blur-xs font-bold text-[8px] sm:text-[11px] px-1.5 sm:px-2.5 py-0.5 rounded-full">
-                        {p.group}
-                      </Badge>
-                      <span className="hidden xs:inline-block rounded-full bg-white/95 px-1.5 sm:px-2.5 py-0.5 text-[8px] sm:text-[10px] font-bold text-slate-800 shadow-xs">
-                        {p.pack}
-                      </span>
-                    </div>
+                    <ProductImageMeta
+                      category={p.group}
+                      pack={p.pack}
+                      isOutOfStock={isOutOfStock}
+                    />
                   </div>
 
                   <CardHeader className="p-2 sm:p-5 pb-1 sm:pb-2">
@@ -426,16 +481,7 @@ export default function HomePage() {
                       {p.description}
                     </p>
                     <div className="pt-1.5 sm:pt-2">
-                      <span
-                        aria-label={`Stok ${p.name}: ${isOutOfStock ? "Habis" : stockQty}`}
-                        className={`pointer-events-none select-none cursor-default inline-flex items-center justify-center rounded-lg sm:rounded-xl px-2 sm:px-3 py-1 text-[9px] sm:text-xs font-extrabold tabular-nums shadow-xs ${
-                          isOutOfStock
-                            ? "bg-rose-600 text-white"
-                            : "bg-[#E25C00] text-white"
-                        }`}
-                      >
-                        {isOutOfStock ? "Stok Habis" : `Stok: ${stockQty}`}
-                      </span>
+                      <ProductStockBadge stockQty={stockQty} isOutOfStock={isOutOfStock} />
                     </div>
                   </CardHeader>
                 </div>

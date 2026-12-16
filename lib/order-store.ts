@@ -2,11 +2,12 @@ import fs from "fs";
 import path from "path";
 import { timingSafeEqual } from "node:crypto";
 import { Order, OrderItem, OrderStatus, PaymentStatus } from "@/types";
-import { getNeonSql, withPgTransaction } from "@/lib/db";
+import { getDatabaseSql, withPgTransaction } from "@/lib/db";
 import {
   DeliveryStatus,
   mapDeliveryToOrderStatus,
   mapOrderToDeliveryStatus,
+  getBuyerModificationBlockedReason,
   validateCancellation,
   validateDeliveryTransition,
   validatePaymentTransition,
@@ -98,7 +99,7 @@ function persistDevOrderToDisk(order: Order): void {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function mapNeonRowToOrder(row: any): Order {
+export function mapDatabaseRowToOrder(row: any): Order {
   return {
     id: row.id,
     order_number: row.order_number,
@@ -204,7 +205,7 @@ export async function createOrderWithStockReservation(
   }
   const sortedProductIds = Array.from(mergedQty.keys()).sort();
 
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
@@ -305,7 +306,7 @@ export async function createOrderWithStockReservation(
         [idempotencyKey]
       );
       if (existingRes.rows.length > 0) {
-        const existingOrder = mapNeonRowToOrder(existingRes.rows[0]);
+        const existingOrder = mapDatabaseRowToOrder(existingRes.rows[0]);
         assertIdempotencyPayloadMatches(existingOrder, idempotencyPayloadHash);
         return { order: existingOrder, replayed: true };
       }
@@ -403,12 +404,12 @@ export async function createOrderWithStockReservation(
       ]
     );
 
-    return { order: mapNeonRowToOrder(insertRes.rows[0]), replayed: false };
+    return { order: mapDatabaseRowToOrder(insertRes.rows[0]), replayed: false };
   });
 }
 
 export async function getOrderById(orderId: string): Promise<Order | null> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     const rows = (await sql`
       SELECT * FROM orders
@@ -416,7 +417,7 @@ export async function getOrderById(orderId: string): Promise<Order | null> {
       LIMIT 1
     `) as unknown[];
     if (rows && rows.length > 0) {
-      return mapNeonRowToOrder(rows[0]);
+      return mapDatabaseRowToOrder(rows[0]);
     }
     return null;
   }
@@ -430,14 +431,14 @@ export async function getOrderById(orderId: string): Promise<Order | null> {
 }
 
 export async function getAllOrdersAdmin(): Promise<Order[]> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     const rows = (await sql`
       SELECT * FROM orders
       ORDER BY created_at DESC
       LIMIT 500
     `) as unknown[];
-    return Array.isArray(rows) ? rows.map(mapNeonRowToOrder) : [];
+    return Array.isArray(rows) ? rows.map(mapDatabaseRowToOrder) : [];
   }
 
   if (isProduction()) {
@@ -458,7 +459,7 @@ export async function updateOrderAccessTokenHash(
   orderId: string,
   tokenHash: string
 ): Promise<void> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     await sql`
       UPDATE orders
@@ -482,13 +483,25 @@ export async function updateOrderPayment(
   paymentType?: string,
   transactionId?: string
 ): Promise<Order | null> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
     }
     const existing = await getOrderById(orderNumberOrId);
     if (!existing) return null;
+    const existingPaymentType = String(existing.payment_type || paymentType || "qris").toLowerCase();
+    if (
+      paymentStatus === "settlement" &&
+      existingPaymentType === "qris" &&
+      !existing.payment_proof_url &&
+      !existing.payment_proof_uploaded_at
+    ) {
+      throw new CheckoutConflictError(
+        "Tunggu pembeli mengirim bukti transfer QRIS sebelum menandai pesanan lunas.",
+        409
+      );
+    }
     const check = validatePaymentTransition(existing.payment_status, paymentStatus);
     if (!check.ok) throw new CheckoutConflictError(check.error, 409);
 
@@ -512,7 +525,19 @@ export async function updateOrderPayment(
     );
     if (res.rows.length === 0) return null;
 
-    const existing = mapNeonRowToOrder(res.rows[0]);
+    const existing = mapDatabaseRowToOrder(res.rows[0]);
+    const existingPaymentType = String(existing.payment_type || paymentType || "qris").toLowerCase();
+    if (
+      paymentStatus === "settlement" &&
+      existingPaymentType === "qris" &&
+      !existing.payment_proof_url &&
+      !existing.payment_proof_uploaded_at
+    ) {
+      throw new CheckoutConflictError(
+        "Tunggu pembeli mengirim bukti transfer QRIS sebelum menandai pesanan lunas.",
+        409
+      );
+    }
     const check = validatePaymentTransition(existing.payment_status, paymentStatus);
     if (!check.ok) {
       throw new CheckoutConflictError(check.error, 409);
@@ -541,7 +566,7 @@ export async function updateOrderPayment(
         existing.id,
       ]
     );
-    return mapNeonRowToOrder(updateRes.rows[0]);
+    return mapDatabaseRowToOrder(updateRes.rows[0]);
   });
 }
 
@@ -580,7 +605,7 @@ export async function updateOrderStatusAndDelivery(
     return { nextDelivery, nextOrder, courierId, courierName, courierPhone };
   };
 
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
@@ -608,7 +633,7 @@ export async function updateOrderStatusAndDelivery(
     );
     if (res.rows.length === 0) return null;
 
-    const existing = mapNeonRowToOrder(res.rows[0]);
+    const existing = mapDatabaseRowToOrder(res.rows[0]);
     const next = applyStatusUpdate(existing);
     const now = new Date().toISOString();
 
@@ -632,7 +657,7 @@ export async function updateOrderStatusAndDelivery(
         existing.id,
       ]
     );
-    return mapNeonRowToOrder(updateRes.rows[0]);
+    return mapDatabaseRowToOrder(updateRes.rows[0]);
   });
 }
 
@@ -656,14 +681,22 @@ function restoreDevOrderStock(order: Order): boolean {
   return true;
 }
 
-export async function cancelOrder(orderId: string, _reason = "Dibatalkan"): Promise<Order | null> {
-  const sql = getNeonSql();
+export async function cancelOrder(
+  orderId: string,
+  _reason = "Dibatalkan",
+  opts?: { buyerInitiated?: boolean }
+): Promise<Order | null> {
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
     }
     const existing = await getOrderById(orderId);
     if (!existing) return null;
+    if (opts?.buyerInitiated) {
+      const blockedReason = getBuyerModificationBlockedReason(existing);
+      if (blockedReason) throw new CheckoutConflictError(blockedReason, 409);
+    }
     const check = validateCancellation(existing);
     if (!check.ok) {
       throw new CheckoutConflictError(check.error, 409);
@@ -688,7 +721,11 @@ export async function cancelOrder(orderId: string, _reason = "Dibatalkan"): Prom
     );
     if (orderRes.rows.length === 0) return null;
 
-    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    const existing = mapDatabaseRowToOrder(orderRes.rows[0]);
+    if (opts?.buyerInitiated) {
+      const blockedReason = getBuyerModificationBlockedReason(existing);
+      if (blockedReason) throw new CheckoutConflictError(blockedReason, 409);
+    }
     const check = validateCancellation(existing);
     if (!check.ok) {
       throw new CheckoutConflictError(check.error, 409);
@@ -728,12 +765,12 @@ export async function cancelOrder(orderId: string, _reason = "Dibatalkan"): Prom
       [Boolean(existing.stock_restored || didRestore), existing.id]
     );
 
-    return mapNeonRowToOrder(updateRes.rows[0]);
+    return mapDatabaseRowToOrder(updateRes.rows[0]);
   });
 }
 
 export async function deleteOrder(orderId: string): Promise<boolean> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
@@ -755,7 +792,7 @@ export async function deleteOrder(orderId: string): Promise<boolean> {
     );
     if (orderRes.rows.length === 0) return false;
 
-    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    const existing = mapDatabaseRowToOrder(orderRes.rows[0]);
 
     // If order reserved stock and has not been cancelled/restored yet, restore stock once atomically
     if (
@@ -789,7 +826,7 @@ export async function deleteOrder(orderId: string): Promise<boolean> {
 }
 
 export async function restoreCancelledOrder(orderId: string): Promise<Order | null> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
@@ -840,7 +877,7 @@ export async function restoreCancelledOrder(orderId: string): Promise<Order | nu
     );
     if (orderRes.rows.length === 0) return null;
 
-    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    const existing = mapDatabaseRowToOrder(orderRes.rows[0]);
     if (existing.payment_status !== "failed") {
       throw new CheckoutConflictError("Hanya pesanan yang dibatalkan yang dapat dipulihkan.", 409);
     }
@@ -902,7 +939,7 @@ export async function restoreCancelledOrder(orderId: string): Promise<Order | nu
        RETURNING *`,
       [existing.id]
     );
-    return mapNeonRowToOrder(updateRes.rows[0]);
+    return mapDatabaseRowToOrder(updateRes.rows[0]);
   });
 }
 
@@ -925,14 +962,9 @@ export async function updateOrderDetailsWithStockAdjustment(
     if (existing.delivery_status === "delivered") {
       throw new CheckoutConflictError("Pesanan yang sudah terkirim tidak dapat diubah.", 409);
     }
-    if (
-      opts?.requirePending &&
-      (existing.payment_status !== "pending" || (existing.delivery_status || "pending") !== "pending")
-    ) {
-      throw new CheckoutConflictError(
-        "Pesanan hanya dapat diubah sebelum pembayaran lunas dan sebelum diproses kurir.",
-        409
-      );
+    if (opts?.requirePending) {
+      const blockedReason = getBuyerModificationBlockedReason(existing);
+      if (blockedReason) throw new CheckoutConflictError(blockedReason, 409);
     }
   };
 
@@ -954,7 +986,7 @@ export async function updateOrderDetailsWithStockAdjustment(
     }
   }
 
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (!sql) {
     if (isProduction()) {
       throw new Error("Database tidak tersedia di lingkungan produksi.");
@@ -1037,7 +1069,7 @@ export async function updateOrderDetailsWithStockAdjustment(
     );
     if (orderRes.rows.length === 0) return null;
 
-    const existing = mapNeonRowToOrder(orderRes.rows[0]);
+    const existing = mapDatabaseRowToOrder(orderRes.rows[0]);
     validateEditableOrder(existing);
 
     let nextItems = existing.items;
@@ -1141,7 +1173,7 @@ export async function updateOrderDetailsWithStockAdjustment(
         existing.id,
       ]
     );
-    return mapNeonRowToOrder(updateRes.rows[0]);
+    return mapDatabaseRowToOrder(updateRes.rows[0]);
   });
 }
 
@@ -1151,19 +1183,22 @@ export async function updateOrderPaymentProof(
 ): Promise<Order | null> {
   const existing = await getOrderById(orderIdOrNumber);
   if (!existing) return null;
+  if (existing.payment_status !== "pending") {
+    throw new CheckoutConflictError("Bukti pembayaran tidak dapat diubah karena status pembayaran sudah final.", 409);
+  }
 
   const now = new Date().toISOString();
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     const rows = (await sql`
       UPDATE orders
       SET payment_proof_url = ${proofUrl},
           payment_proof_uploaded_at = ${now},
           updated_at = ${now}
-      WHERE id = ${existing.id}
+      WHERE id = ${existing.id} AND payment_status = 'pending'
       RETURNING *
     `) as unknown[];
-    return rows.length > 0 ? mapNeonRowToOrder(rows[0]) : null;
+    return rows.length > 0 ? mapDatabaseRowToOrder(rows[0]) : null;
   }
 
   if (isProduction()) {
@@ -1184,7 +1219,7 @@ export async function markWhatsAppConfirmationSent(
   orderId: string,
   sentAt: string
 ): Promise<void> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     await sql`
       UPDATE orders

@@ -80,6 +80,43 @@ export function validateCancellation(
   return { ok: true };
 }
 
+export type BuyerEditableOrder = Pick<
+  Order,
+  | "payment_status"
+  | "payment_type"
+  | "payment_proof_url"
+  | "payment_proof_uploaded_at"
+  | "order_status"
+  | "delivery_status"
+>;
+
+export function getBuyerModificationBlockedReason(order: BuyerEditableOrder): string | null {
+  if (order.payment_status === "settlement") {
+    return "Pembayaran sudah dikonfirmasi. Hubungi admin untuk perubahan atau pembatalan.";
+  }
+  if (order.payment_status !== "pending") {
+    return "Pesanan yang dibatalkan atau kedaluwarsa tidak dapat diubah.";
+  }
+
+  const paymentType = String(order.payment_type || "qris").toLowerCase();
+  if (
+    paymentType === "qris" &&
+    (Boolean(order.payment_proof_url) || Boolean(order.payment_proof_uploaded_at))
+  ) {
+    return "Bukti pembayaran sudah dikirim dan menunggu verifikasi. Hubungi admin untuk perubahan atau pembatalan.";
+  }
+
+  if (order.order_status !== "received" || (order.delivery_status || "pending") !== "pending") {
+    return "Pesanan sedang disiapkan atau sudah masuk proses pengiriman. Hubungi admin untuk perubahan atau pembatalan.";
+  }
+
+  return null;
+}
+
+export function canBuyerModifyOrder(order: BuyerEditableOrder): boolean {
+  return getBuyerModificationBlockedReason(order) === null;
+}
+
 export function validateDeliveryTransition(
   order: Pick<Order, "payment_status" | "delivery_status">,
   nextDeliveryStatus: DeliveryStatus

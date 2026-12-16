@@ -24,6 +24,7 @@ export type PeriodFilter = "7d" | "30d" | "monthly" | "yearly";
 interface AdminRevenueChartProps {
   orders: Order[];
   isLoading?: boolean;
+  hasRefreshError?: boolean;
 }
 
 // Format short Rupiah for Y-axis (e.g. 500rb, 1,2jt)
@@ -52,6 +53,7 @@ const MONTH_NAMES_ID = [
 export const AdminRevenueChart: React.FC<AdminRevenueChartProps> = ({
   orders,
   isLoading = false,
+  hasRefreshError = false,
 }) => {
   const [period, setPeriod] = useState<PeriodFilter>("7d");
   const [mounted, setMounted] = useState(false);
@@ -196,6 +198,29 @@ export const AdminRevenueChart: React.FC<AdminRevenueChartProps> = ({
     };
   }, [settledOrders, period]);
 
+  const paymentStatusData = useMemo(() => {
+    const data = [
+      { name: "Lunas", value: orders.filter((order) => order.payment_status === "settlement").length, itemStyle: { color: "#1B6B50" } },
+      { name: "Menunggu", value: orders.filter((order) => order.payment_status === "pending").length, itemStyle: { color: "#E25C00" } },
+      { name: "Batal / kedaluwarsa", value: orders.filter((order) => order.payment_status === "failed" || order.payment_status === "expire").length, itemStyle: { color: "#C44755" } },
+    ];
+    return data.filter((item) => item.value > 0);
+  }, [orders]);
+
+  const topProducts = useMemo(() => {
+    const quantities = new Map<string, number>();
+    settledOrders.forEach((order) => {
+      (Array.isArray(order.items) ? order.items : []).forEach((item) => {
+        const name = String(item.name || "Produk").trim();
+        const qty = Math.max(0, Number(item.qty) || 0);
+        quantities.set(name, (quantities.get(name) || 0) + qty);
+      });
+    });
+    return Array.from(quantities, ([name, qty]) => ({ name, qty }))
+      .sort((a, b) => b.qty - a.qty)
+      .slice(0, 5);
+  }, [settledOrders]);
+
   // ECharts Option Configuration
   const option = useMemo(() => {
     return {
@@ -334,6 +359,82 @@ export const AdminRevenueChart: React.FC<AdminRevenueChartProps> = ({
     };
   }, [labels, values, counts, period]);
 
+  const paymentStatusOption = useMemo(() => ({
+    color: ["#1B6B50", "#E25C00", "#C44755"],
+    tooltip: {
+      trigger: "item",
+      formatter: (params: any) => `${params.name}<br/><strong>${params.value} pesanan (${params.percent}%)</strong>`,
+    },
+    legend: {
+      bottom: 0,
+      left: "center",
+      itemWidth: 9,
+      itemHeight: 9,
+      textStyle: { color: "#57564f", fontSize: 10 },
+    },
+    graphic: [{
+      type: "text",
+      left: "center",
+      top: "center",
+      style: {
+        text: `${orders.length}\nPesanan`,
+        textAlign: "center",
+        fill: "#292a23",
+        fontSize: 14,
+        fontWeight: 700,
+        lineHeight: 20,
+      },
+    }],
+    series: [{
+      name: "Status pembayaran",
+      type: "pie",
+      radius: ["48%", "72%"],
+      center: ["50%", "44%"],
+      avoidLabelOverlap: true,
+      itemStyle: { borderColor: "#fff", borderWidth: 3 },
+      label: { show: false },
+      emphasis: { scale: true, scaleSize: 7 },
+      data: paymentStatusData,
+    }],
+  }), [orders.length, paymentStatusData]);
+
+  const topProductsOption = useMemo(() => ({
+    color: ["#E25C00"],
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      formatter: (params: any) => {
+        const point = Array.isArray(params) ? params[0] : params;
+        return `${point.name}<br/><strong>${point.value} unit terjual</strong>`;
+      },
+    },
+    grid: { left: 8, right: 38, top: 8, bottom: 8, containLabel: true },
+    xAxis: {
+      type: "value",
+      minInterval: 1,
+      axisLabel: { color: "#77766e", fontSize: 10 },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: "#eeeae0", type: "dashed" } },
+    },
+    yAxis: {
+      type: "category",
+      inverse: true,
+      data: topProducts.map((item) => item.name),
+      axisLabel: { color: "#47463f", fontSize: 10, width: 125, overflow: "truncate" },
+      axisLine: { show: false },
+      axisTick: { show: false },
+    },
+    series: [{
+      name: "Unit terjual",
+      type: "bar",
+      data: topProducts.map((item) => item.qty),
+      barMaxWidth: 22,
+      itemStyle: { color: "#E25C00", borderRadius: [0, 5, 5, 0] },
+      label: { show: true, position: "right", color: "#57564f", fontSize: 10, fontWeight: 700 },
+    }],
+  }), [topProducts]);
+
   const filterButtons: { id: PeriodFilter; label: string }[] = [
     { id: "7d", label: "7 Hari Terakhir" },
     { id: "30d", label: "30 Hari Terakhir" },
@@ -356,7 +457,7 @@ export const AdminRevenueChart: React.FC<AdminRevenueChartProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Perkembangan omzet toko berdasarkan periode.
+            Omzet dihitung dari pesanan lunas dan diperbarui mengikuti data pesanan.
           </p>
         </div>
 
@@ -377,6 +478,12 @@ export const AdminRevenueChart: React.FC<AdminRevenueChartProps> = ({
           ))}
         </div>
       </div>
+
+      {hasRefreshError && (
+        <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+          Data pesanan gagal diperbarui. Grafik menampilkan data terakhir yang berhasil dimuat.
+        </p>
+      )}
 
       {/* Chart Body */}
       {isLoading ? (
@@ -407,6 +514,34 @@ export const AdminRevenueChart: React.FC<AdminRevenueChartProps> = ({
               opts={{ renderer: "canvas" }}
             />
           )}
+        </div>
+      )}
+
+      {!isLoading && orders.length > 0 && (
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <section className="rounded-xl border border-[#eeeae0] bg-[#fffefa] p-4">
+            <div className="mb-1">
+              <h4 className="text-sm font-bold text-[#292a23]">Status Pembayaran</h4>
+              <p className="mt-0.5 text-[11px] text-[#77766e]">Semua pesanan yang diterima dashboard.</p>
+            </div>
+            {paymentStatusData.length > 0 ? (
+              <ReactECharts option={paymentStatusOption} notMerge lazyUpdate style={{ height: 250, width: "100%" }} opts={{ renderer: "canvas" }} />
+            ) : (
+              <p className="grid h-[250px] place-items-center text-xs text-[#77766e]">Belum ada data pembayaran.</p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#eeeae0] bg-[#fffefa] p-4">
+            <div className="mb-1">
+              <h4 className="text-sm font-bold text-[#292a23]">Produk Paling Laku</h4>
+              <p className="mt-0.5 text-[11px] text-[#77766e]">Unit dari pesanan berstatus lunas.</p>
+            </div>
+            {topProducts.length > 0 ? (
+              <ReactECharts option={topProductsOption} notMerge lazyUpdate style={{ height: 250, width: "100%" }} opts={{ renderer: "canvas" }} />
+            ) : (
+              <p className="grid h-[250px] place-items-center text-xs text-[#77766e]">Belum ada produk terjual pada pesanan lunas.</p>
+            )}
+          </section>
         </div>
       )}
 

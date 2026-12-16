@@ -40,7 +40,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
 
-    const resolvedType = (typeof paymentType === "string" ? paymentType : undefined) || existing.payment_type || "cod";
+    const storedPaymentType = String(existing.payment_type || paymentType || "cod").toLowerCase();
+    const requestedPaymentType = typeof paymentType === "string" ? paymentType.toLowerCase() : undefined;
+    const isStoredCod = storedPaymentType === "cod" || storedPaymentType === "cash";
+    const isRequestedCod = requestedPaymentType === "cod" || requestedPaymentType === "cash";
+
+    if (requestedPaymentType && existing.payment_type && isStoredCod !== isRequestedCod) {
+      return NextResponse.json({ error: "Metode pembayaran tidak sesuai dengan pesanan." }, { status: 409 });
+    }
+    if (
+      storedPaymentType === "qris" &&
+      !existing.payment_proof_url &&
+      !existing.payment_proof_uploaded_at
+    ) {
+      return NextResponse.json(
+        { error: "Tunggu pembeli mengirim bukti transfer QRIS sebelum menandai pesanan lunas." },
+        { status: 409 }
+      );
+    }
+
+    const resolvedType = existing.payment_type || paymentType || "cod";
     const txPrefix = resolvedType === "qris" ? "qris_manual" : "cash";
 
     const updated = await updateOrderPayment(

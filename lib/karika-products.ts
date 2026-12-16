@@ -2,11 +2,40 @@ import fs from "fs";
 import path from "path";
 import { KarikaProduct, INITIAL_KARIKA_PRODUCTS, KARIKA_CATEGORIES } from "./karika-products-data";
 import { getMenuStockMap, setMenuItemAvailability } from "./order-store";
-import { ensureNeonTables, getNeonSql } from "./db";
+import { ensureDatabaseSchema, getDatabaseSql } from "./db";
 
 export * from "./karika-products-data";
 
 const PRODUCTS_FILE_PATH = path.join(process.cwd(), "data", "products.json");
+
+function productDatabaseError(action: string, error: unknown): Error {
+  const errorDetails: unknown[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    errorDetails.push(current);
+    current = "cause" in current ? current.cause : undefined;
+  }
+  const codes = errorDetails.map((item) =>
+    item !== null && typeof item === "object" && "code" in item
+      ? String((item as { code?: unknown }).code || "")
+      : ""
+  );
+  const messages = errorDetails.map((item) =>
+    item !== null && typeof item === "object" && "message" in item
+      ? String((item as { message?: unknown }).message || "")
+      : ""
+  );
+
+  if (codes.includes("28P01") || messages.some((message) => /password authentication failed/i.test(message))) {
+    return new Error(
+      "Password database Supabase ditolak. Salin ulang connection string dari Supabase ke DATABASE_URL atau SUPABASE_DATABASE_URL di .env.local, lalu mulai ulang server."
+    );
+  }
+  if (codes.includes("42P01") || messages.some((message) => /relation .* does not exist/i.test(message))) {
+    return new Error("Tabel produk belum tersedia. Jalankan npm run db:migrate setelah URL database diperbaiki.");
+  }
+  return new Error(`Produk gagal ${action} di database. Periksa koneksi Supabase lalu coba lagi.`);
+}
 
 function readLocalProducts(): KarikaProduct[] {
   try {
@@ -34,10 +63,10 @@ function saveLocalProducts(products: KarikaProduct[]) {
 }
 
 export async function getAllKarikaProducts(): Promise<KarikaProduct[]> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     try {
-      await ensureNeonTables();
+      await ensureDatabaseSchema();
       const rows = await sql`
         SELECT id, name, "group", pack, price, description, image, source, note, is_available, stock_qty
         FROM products
@@ -62,10 +91,8 @@ export async function getAllKarikaProducts(): Promise<KarikaProduct[]> {
         });
       }
     } catch (err) {
-      console.error("[products] Neon read failed.", err);
-      if (process.env.NODE_ENV === "production") {
-        throw new Error("Katalog produk tidak dapat dimuat dari database.");
-      }
+      console.error("[products] PostgreSQL read failed.", err);
+      throw productDatabaseError("dimuat", err);
     }
   }
 
@@ -124,10 +151,10 @@ export async function createKarikaProduct(productData: {
   };
 
   // Production writes must be confirmed by the persistent database.
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     try {
-      await ensureNeonTables();
+      await ensureDatabaseSchema();
       const rows = await sql`
         INSERT INTO products (id, name, "group", pack, price, description, image, source, note, is_available, stock_qty)
         VALUES (
@@ -147,8 +174,8 @@ export async function createKarikaProduct(productData: {
       `;
       if (!rows.length) throw new Error("Database did not confirm product creation.");
     } catch (e) {
-      console.error("[products] Neon create failed.", e);
-      throw new Error("Produk gagal disimpan ke database.");
+      console.error("[products] PostgreSQL create failed.", e);
+      throw productDatabaseError("disimpan", e);
     }
   } else if (process.env.NODE_ENV === "production") {
     throw new Error("Database produk belum dikonfigurasi.");
@@ -176,10 +203,10 @@ export async function updateKarikaProduct(
     }
   }
 
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     try {
-      await ensureNeonTables();
+      await ensureDatabaseSchema();
       const rows = await sql`
         UPDATE products SET
           name = COALESCE(${normalizedUpdates.name !== undefined ? String(normalizedUpdates.name) : null}, name),
@@ -211,8 +238,8 @@ export async function updateKarikaProduct(
         stock_qty: Number(row.stock_qty ?? 50),
       };
     } catch (e) {
-      console.error("[products] Neon update failed.", e);
-      throw new Error("Produk gagal diperbarui di database.");
+      console.error("[products] PostgreSQL update failed.", e);
+      throw productDatabaseError("diperbarui", e);
     }
   }
   if (process.env.NODE_ENV === "production") {
@@ -248,15 +275,15 @@ export async function updateKarikaProduct(
 }
 
 export async function deleteKarikaProduct(id: string): Promise<boolean> {
-  const sql = getNeonSql();
+  const sql = getDatabaseSql();
   if (sql) {
     try {
-      await ensureNeonTables();
+      await ensureDatabaseSchema();
       const rows = await sql`DELETE FROM products WHERE id = ${id} RETURNING id;`;
       return rows.length > 0;
     } catch (e) {
-      console.error("[products] Neon delete failed.", e);
-      throw new Error("Produk gagal dihapus dari database.");
+      console.error("[products] PostgreSQL delete failed.", e);
+      throw productDatabaseError("dihapus", e);
     }
   }
 

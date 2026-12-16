@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
+import { ProductImageMeta, ProductStockBadge } from "@/components/ProductCardMeta";
 import {
   buildActiveOrderStoragePayload,
   buildCheckoutSuccessDisplay,
@@ -80,7 +81,7 @@ export default function CatalogPage() {
         const res = await fetch("/api/products", { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.products) && data.products.length > 0) {
+          if (Array.isArray(data.products)) {
             setProducts(data.products);
           }
         }
@@ -569,24 +570,14 @@ export default function CatalogPage() {
                       unoptimized
                       className="object-contain transition duration-500 group-hover:scale-105"
                     />
-                    <span className="hidden sm:inline-block absolute left-3 top-3 rounded-full bg-white/90 px-2.5 py-0.5 text-[10px] font-semibold text-slate-800 shadow-xs">
-                      Foto referensi
-                    </span>
-                    {p.is_available === false || stockQty <= 0 ? (
-                      <span className="absolute top-1.5 right-1.5 sm:top-3 sm:right-3 rounded-full bg-rose-600 px-1.5 sm:px-2.5 py-0.5 text-[8px] sm:text-[10px] font-black uppercase tracking-wider text-white shadow-xs">
-                        Habis
-                      </span>
-                    ) : (
-                      <span className="absolute bottom-1.5 right-1.5 sm:bottom-3 sm:right-3 rounded-full bg-[#292a23]/90 px-1.5 sm:px-2.5 py-0.5 text-[8px] sm:text-[10px] font-bold text-white">
-                        Isi 6
-                      </span>
-                    )}
+                    <ProductImageMeta
+                      category={p.group}
+                      pack={p.pack}
+                      isOutOfStock={p.is_available === false || stockQty <= 0}
+                    />
                   </div>
 
                   <div className="p-2 sm:p-5 pt-2 sm:pt-4">
-                    <p className="text-[9px] sm:text-[11px] font-bold uppercase tracking-wider text-[#E25C00]">
-                      {p.group}
-                    </p>
                     <h2 className="mt-0.5 sm:mt-1 text-xs sm:text-base lg:text-lg font-bold text-[#24251f] line-clamp-2 min-h-[1.85rem] sm:min-h-12 leading-tight sm:leading-snug">
                       {p.name}
                     </h2>
@@ -607,9 +598,7 @@ export default function CatalogPage() {
 
                 {p.is_available === false || stockQty <= 0 ? (
                   <div className="flex flex-col gap-1 border-t border-rose-100 p-1.5 sm:px-4 sm:py-3 bg-rose-50/70">
-                    <span className="text-left text-[9px] sm:text-[11px] font-bold text-rose-700 tabular-nums">
-                      Stok: {stockQty}
-                    </span>
+                    <ProductStockBadge stockQty={stockQty} isOutOfStock />
                     <span className="text-[9px] sm:text-[11px] font-bold text-rose-700 flex items-center justify-center gap-1">
                       <Flaticon name="cross-circle" className="text-[10px] sm:text-xs text-rose-600" />
                       <span>Stok Kosong</span>
@@ -617,9 +606,7 @@ export default function CatalogPage() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1 sm:gap-2.5 border-t border-[#efeee9] p-1.5 sm:px-4 sm:py-3 bg-[#faf9f5]">
-                    <span className="text-left text-[9px] sm:text-[11px] font-semibold text-emerald-800 tabular-nums">
-                      Stok: {stockQty}
-                    </span>
+                    <ProductStockBadge stockQty={stockQty} isOutOfStock={false} />
                     <span className="hidden sm:block text-[11px] font-bold text-[#75746d] text-center uppercase tracking-wider">
                       Tambah ke pesanan
                     </span>
@@ -1086,7 +1073,11 @@ export default function CatalogPage() {
                     {busy ? (
                       <>
                         <Flaticon name="spinner" className="animate-spin text-sm" />
-                        <span>Memproses pesanan &amp; membuat QRIS…</span>
+                        <span>
+                          {payment === "qris"
+                            ? "Memproses pesanan & membuat QRIS…"
+                            : "Memproses pesanan…"}
+                        </span>
                       </>
                     ) : (
                       <>

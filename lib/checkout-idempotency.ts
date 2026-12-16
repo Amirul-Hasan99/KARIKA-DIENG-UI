@@ -257,7 +257,10 @@ export interface MinimalActiveOrderStorage {
   totalAmount?: number;
   paymentType?: string;
   paymentStatus?: string;
+  orderStatus?: string;
   deliveryStatus?: string;
+  statusNotice?: "restored";
+  dismissedForStatus?: string;
   updatedAt?: string;
 }
 
@@ -280,7 +283,10 @@ export function buildActiveOrderStoragePayload(
     totalAmount: input.totalAmount,
     paymentType: input.paymentType,
     paymentStatus: input.paymentStatus,
+    orderStatus: input.orderStatus,
     deliveryStatus: input.deliveryStatus,
+    statusNotice: input.statusNotice,
+    dismissedForStatus: input.dismissedForStatus,
     updatedAt: input.updatedAt,
   };
 }

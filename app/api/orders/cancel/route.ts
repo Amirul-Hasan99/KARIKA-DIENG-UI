@@ -30,22 +30,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!isAdmin) {
-      if (existing.payment_status !== "pending" || (existing.delivery_status || "pending") !== "pending") {
-        return NextResponse.json(
-          { error: "Pesanan hanya dapat dibatalkan sebelum pembayaran lunas dan sebelum diproses kurir." },
-          { status: 409 }
-        );
-      }
-    }
-
     const updated = await cancelOrder(
       existing.id,
       typeof reason === "string" && reason.trim()
         ? reason.trim()
         : isAdmin
         ? "Dibatalkan oleh kasir"
-        : "Dibatalkan oleh pembeli"
+        : "Dibatalkan oleh pembeli",
+      { buyerInitiated: !isAdmin }
     );
 
     if (!updated) {

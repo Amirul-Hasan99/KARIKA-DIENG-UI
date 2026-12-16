@@ -32,7 +32,7 @@ Tujuan sistem:
 ### FR-01: Sinkronisasi Bukti Transfer QRIS ke Panel Admin
 - **User Story:** Sebagai pembeli QRIS, saat saya mengunggah foto struk transfer di halaman pesanan, admin harus langsung dapat melihat foto struk tersebut di `/admin` tanpa perlu proses scan barcode.
 - **Acceptance Criteria:**
-  - Upload bukti transfer langsung tersimpan ke database Neon (`payment_proof_url`).
+  - Upload bukti transfer langsung tersimpan ke Supabase PostgreSQL (`payment_proof_url`).
   - `/admin` melakukan polling berkala dan refresh otomatis saat tab aktif kembali (*focus* / *visibilitychange*).
   - Tidak ada ketergantungan scan barcode agar bukti tampil di kartu order admin.
 

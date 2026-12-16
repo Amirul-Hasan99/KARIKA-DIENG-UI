@@ -113,7 +113,7 @@ async function run() {
   if (cleanupRes.status !== 200) {
     throw new Error('Failed to cleanup test order');
   }
-  console.log('✅ Test order cleaned up from Neon DB');
+  console.log('✅ Test order cleaned up from PostgreSQL DB');
 
   console.log('\n>>> ALL QA REVISION E2E CHECKS PASSED! <<<');
 }
