@@ -54,6 +54,17 @@ export default function DeliveryLocationPicker({onEligibilityChange}:{onEligibil
     const point=unproject(centerPx.x+event.clientX-bounds.left-bounds.width/2,centerPx.y+event.clientY-bounds.top-bounds.height/2,zoom);
     setPin(point);
   }
+  function nudgePin(direction:"up"|"down"|"left"|"right") {
+    const step = 36;
+    const offsets = {
+      up: { x: 0, y: -step },
+      down: { x: 0, y: step },
+      left: { x: -step, y: 0 },
+      right: { x: step, y: 0 },
+    };
+    const offset = offsets[direction];
+    setPin(unproject(pinPx.x + offset.x, pinPx.y + offset.y, zoom));
+  }
   function useDeviceLocation() {
     if(!window.isSecureContext) {
       setLocationMessage("Lokasi otomatis hanya tersedia melalui koneksi aman (HTTPS). Pilih titik langsung pada peta.");
@@ -89,11 +100,27 @@ export default function DeliveryLocationPicker({onEligibilityChange}:{onEligibil
       {tiles.map(tile=><img key={`${zoom}-${tile.tx}-${tile.ty}`} aria-hidden="true" draggable={false} src={`https://tile.openstreetmap.org/${zoom}/${tile.tx}/${tile.ty}.png`} alt="" className="pointer-events-none absolute max-w-none select-none" style={{width:TILE_SIZE,height:TILE_SIZE,left:`calc(50% + ${tile.left}px)`,top:`calc(50% + ${tile.top}px)`}}/>)}
       <div className="pointer-events-none absolute z-10" style={{left:`calc(50% + ${markerLeft}px)`,top:`calc(50% + ${markerTop}px)`,transform:"translate(-50%, -100%)"}}><Flaticon name="marker" variant="sr" className="text-3xl text-rose-600 drop-shadow-[0_2px_4px_rgba(0,0,0,.4)]"/><span className="sr-only">Pin lokasi pengantaran</span></div>
       <div className="absolute bottom-2 left-2 rounded bg-white/90 px-2 py-1 text-[10px] text-[#55554e]">© OpenStreetMap</div>
-      <div className="absolute right-2 top-2 flex flex-col overflow-hidden rounded-lg border border-[#ddd] bg-white shadow-sm"><button type="button" aria-label="Perbesar peta" onClick={e=>{e.stopPropagation();setZoom(z=>Math.min(17,z+1))}} className="grid h-9 w-9 place-items-center border-b hover:bg-[#f8f7f2]"><Flaticon name="plus" variant="rr" className="text-xs" /></button><button type="button" aria-label="Perkecil peta" onClick={e=>{e.stopPropagation();setZoom(z=>Math.max(9,z-1))}} className="grid h-9 w-9 place-items-center hover:bg-[#f8f7f2]"><Flaticon name="minus" variant="rr" className="text-xs" /></button></div>
+      <div className="absolute right-2 top-2 flex flex-col gap-2">
+        <div className="overflow-hidden rounded-lg border border-[#ddd] bg-white shadow-sm">
+          <button type="button" aria-label="Perbesar peta" onClick={e=>{e.stopPropagation();setZoom(z=>Math.min(17,z+1))}} className="grid h-9 w-9 place-items-center border-b hover:bg-[#f8f7f2]"><Flaticon name="plus" variant="rr" className="text-xs" /></button>
+          <button type="button" aria-label="Perkecil peta" onClick={e=>{e.stopPropagation();setZoom(z=>Math.max(9,z-1))}} className="grid h-9 w-9 place-items-center hover:bg-[#f8f7f2]"><Flaticon name="minus" variant="rr" className="text-xs" /></button>
+        </div>
+        <div className="grid grid-cols-3 gap-0.5 rounded-lg border border-[#ddd] bg-white p-1 shadow-sm">
+          <span />
+          <button type="button" aria-label="Geser lokasi ke atas" onClick={e=>{e.stopPropagation();nudgePin("up")}} className="grid h-9 w-9 place-items-center rounded hover:bg-[#f8f7f2]" title="Geser ke atas">↑</button>
+          <span />
+          <button type="button" aria-label="Geser lokasi ke kiri" onClick={e=>{e.stopPropagation();nudgePin("left")}} className="grid h-9 w-9 place-items-center rounded hover:bg-[#f8f7f2]" title="Geser ke kiri">←</button>
+          <span className="grid h-9 w-9 place-items-center text-[10px] text-[#77766f]">GPS</span>
+          <button type="button" aria-label="Geser lokasi ke kanan" onClick={e=>{e.stopPropagation();nudgePin("right")}} className="grid h-9 w-9 place-items-center rounded hover:bg-[#f8f7f2]" title="Geser ke kanan">→</button>
+          <span />
+          <button type="button" aria-label="Geser lokasi ke bawah" onClick={e=>{e.stopPropagation();nudgePin("down")}} className="grid h-9 w-9 place-items-center rounded hover:bg-[#f8f7f2]" title="Geser ke bawah">↓</button>
+          <span />
+        </div>
+      </div>
       <div className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#292a23] shadow"/>
     </div>
     <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl p-3 text-xs ${eligible?"bg-[#f2f5e8] text-[#4e5d26]":"bg-red-50 text-red-700"}`}><span>{eligible?`Pin dalam area antar · ${distance.toFixed(1)} km dari Titik Nol Dieng`:`Di luar area antar · ${distance.toFixed(1)} km (maksimal 8 km)`}</span><a href={googleUrl} target="_blank" rel="noreferrer" className="font-semibold underline">Buka pin di Google Maps</a></div>
-    <details className="overflow-hidden rounded-xl border border-[#e8e6df] bg-white"><summary className="cursor-pointer px-3 py-2.5 text-xs font-semibold text-[#68675f]">Preview lokasi di Google Maps</summary><iframe title="Preview Google Maps untuk alamat pengantaran" src={googleEmbed} loading="lazy" referrerPolicy="no-referrer-when-downgrade" className="h-56 w-full border-0"/></details>
+    <div className="overflow-hidden rounded-xl border border-[#e8e6df] bg-white"><p className="px-3 py-2.5 text-xs font-semibold text-[#68675f]">Preview lokasi di Google Maps</p><iframe title="Preview Google Maps untuk alamat pengantaran" src={googleEmbed} loading="eager" referrerPolicy="no-referrer-when-downgrade" className="h-56 w-full border-0" allowFullScreen/></div>
     <input type="hidden" name="lat" value={pin.lat}/><input type="hidden" name="lng" value={pin.lng}/>
   </div>;
 }

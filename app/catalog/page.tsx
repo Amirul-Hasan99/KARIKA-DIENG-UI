@@ -283,10 +283,12 @@ export default function CatalogPage() {
       });
       const data = await response.json();
       if (!response.ok) {
-        if (response.status === 400 || response.status === 422) {
-          // Definite validation rejection before order creation
+        if (data.orderCreated === false || response.status === 400 || response.status === 422) {
+          // The API confirmed no order was created (for example, rate-limit
+          // storage is unavailable or the transaction rolled back).
           clearIdempotencyStateOnDefiniteOutcome(storage);
           setHasUncertainCheckout(false);
+          setUncertainMismatch(false);
         }
         throw new Error(data.error || "Checkout belum dapat diproses.");
       }

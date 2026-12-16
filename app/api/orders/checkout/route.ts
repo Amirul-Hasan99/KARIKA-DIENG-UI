@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
           error: rate.storeUnavailable
             ? "Layanan checkout sementara tidak tersedia. Silakan coba beberapa saat lagi."
             : "Terlalu banyak permintaan checkout. Silakan tunggu beberapa menit.",
+          orderCreated: false,
         },
         { status: rate.storeUnavailable ? 503 : 429 }
       );
@@ -181,6 +182,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     console.error("[checkout-error]", error);
-    return NextResponse.json({ error: "Checkout gagal. Silakan coba lagi." }, { status: 500 });
+    // Order creation runs inside a database transaction. An error here means the
+    // transaction rolled back, so the client can safely clear this attempt key.
+    return NextResponse.json({ error: "Checkout gagal. Silakan coba lagi.", orderCreated: false }, { status: 500 });
   }
 }
