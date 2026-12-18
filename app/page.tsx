@@ -359,68 +359,7 @@ export default function HomePage() {
         </aside>
       )}
 
-      {/* Hero Section */}
-      <section className="relative overflow-hidden pt-8 pb-16 sm:pt-14 sm:pb-24">
-        <div className="mx-auto max-w-7xl px-5 sm:px-10">
-          <div className="grid gap-12 lg:grid-cols-12 lg:items-center">
-            {/* Left Column: Headlines & Call to actions */}
-            <div className="lg:col-span-7 space-y-6">
-              <h1 className="text-4xl font-extrabold tracking-tight sm:text-6xl text-[#1e1f1a] leading-[1.08]">
-                 <span className="text-[#E25C00]">
-                  D&apos; oleh-Oleh
-                </span>{" "}
-                <br />
-                Dingin udaranya,{" "}
-                <span className="text-[#E25C00]">
-                  hangat &amp; manis
-                </span>{" "}
-                oleh-olehnya.
-              </h1>
-
-              {/* Narasi Panduan Pemesanan & Bantuan Admin */}
-              <p className="text-sm sm:text-base text-[#66645b] font-medium leading-relaxed max-w-xl">
-                Jika Anda kebingungan cara memesan oleh-oleh melalui sistem website ini, tim kami siap membantu Anda dengan senang hati. Cukup hubungi admin kami dengan mengklik tombol <strong>CHAT ADMIN</strong> di bawah ini untuk pemesanan langsung via WhatsApp.
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3.5 pt-2">
-                <Link href="/catalog">
-                  <Button
-                    size="lg"
-                    className="h-12 sm:h-14 rounded-2xl bg-[#282922] text-white hover:bg-black font-extrabold px-7 sm:px-8 text-sm sm:text-base shadow-lg shadow-black/10 transition gap-2"
-                  >
-                    <span>Pilih Oleh-Oleh Sekarang</span>
-                    <Flaticon name="arrow-right" variant="rr" className="text-sm" />
-                  </Button>
-                </Link>
-
-                <a
-                  href={`https://wa.me/${adminPhone.replace(/[^0-9]/g, "").startsWith("62") ? adminPhone.replace(/[^0-9]/g, "") : `62${adminPhone.replace(/[^0-9]/g, "").replace(/^0/, "")}`}?text=${encodeURIComponent("Halo Admin D OLEH-OLEH, saya ingin bertanya mengenai produk oleh-oleh Dieng.")}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-12 sm:h-14 items-center justify-center gap-2.5 rounded-2xl bg-[#25D366] hover:bg-[#20bd5a] text-white font-black px-6 sm:px-8 text-sm sm:text-base shadow-lg shadow-emerald-600/30 hover:shadow-xl hover:shadow-emerald-600/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
-                >
-                  <svg className="w-5 h-5 sm:w-6 sm:h-6 fill-current shrink-0" viewBox="0 0 24 24">
-                    <path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.842-.981z" />
-                  </svg>
-                  <span>CHAT ADMIN</span>
-                </a>
-
-              </div>
-            </div>
-
-            {/* Right Column: Brand logo */}
-            <div className="lg:col-span-5">
-              <div className="mx-auto w-full max-w-xl overflow-hidden rounded-3xl border border-[#164b35] bg-[#164b35] shadow-xl">
-                <img
-                  src="/images/logo-d-oleh2.png"
-                  alt="Logo D’Oleh-Oleh Dieng"
-                  className="block h-auto w-full"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+      {/* Hero removed; the landing page starts with the product catalog. */}
 
       {/* FEATURED SIGNATURE PRODUCTS */}
       <section id="pilihan-favorit" className="py-12 sm:py-24 bg-[#f8f7f2]">
@@ -562,6 +501,22 @@ export default function HomePage() {
               </div>
             </div>
           )}
+
+          <div className="mt-10 flex justify-center">
+            <div className="max-w-md text-center">
+              <p className="mb-3 text-sm leading-relaxed text-[#66645b]">
+                Kesulitan melakukan pemesanan? Hubungi admin dengan menekan tombol Chat Admin via WhatsApp.
+              </p>
+              <a
+                href={`https://wa.me/${adminPhone.replace(/[^0-9]/g, "").startsWith("62") ? adminPhone.replace(/[^0-9]/g, "") : `62${adminPhone.replace(/[^0-9]/g, "").replace(/^0/, "")}`}?text=${encodeURIComponent("Halo Admin D OLEH-OLEH, saya ingin bertanya mengenai produk oleh-oleh Dieng.")}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-[#25D366] px-7 text-sm font-bold text-white shadow-md transition hover:bg-[#20bd5a]"
+              >
+                Chat Admin via WhatsApp
+              </a>
+            </div>
+          </div>
 
           <div className="mt-8 text-center">
             <Link

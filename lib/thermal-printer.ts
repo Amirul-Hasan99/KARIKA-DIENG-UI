@@ -31,7 +31,7 @@ export function formatReceiptText(order: Order, options?: PrintOptions): string 
   const lines: string[] = [];
 
   // Header
-  lines.push(center(options?.storeName || "DIOLEH - OLEH DIENG"));
+  lines.push(center(options?.storeName || "D OLEH - OLEH"));
   lines.push(center(options?.storeAddress || "Sentra Oleh-Oleh Wonosobo & Dieng"));
   lines.push(center("Titik 0 Km Dieng · WA: 083122046357"));
   lines.push(doubleDivider);
@@ -136,8 +136,8 @@ export function printReceiptViaBrowser(order: Order, options?: PrintOptions) {
           }
           body {
             font-family: 'Courier New', Courier, monospace;
-            font-size: 11px;
-            line-height: 1.35;
+            font-size: 12px;
+            line-height: 1.45;
             margin: 0;
             padding: 8px;
             width: ${paperWidth};
@@ -145,32 +145,32 @@ export function printReceiptViaBrowser(order: Order, options?: PrintOptions) {
             background: #fff;
           }
           .center { text-align: center; }
-          .bold { font-weight: bold; }
+          .bold { font-weight: 700; }
           .divider { border-top: 1px dashed #000; margin: 6px 0; }
           .double-divider { border-top: 2px solid #000; margin: 6px 0; }
           .row { display: flex; justify-content: space-between; }
           .mod-item { font-size: 10px; padding-left: 10px; color: #333; }
-          .total-row { font-size: 13px; font-weight: bold; }
+          .total-row { font-size: 14px; font-weight: 700; }
         </style>
       </head>
       <body>
-        <div class="center bold" style="font-size: 13px;">${escapeHtml(options?.storeName || "D OLEH - OLEH")}</div>
-        <div class="center" style="font-size: 10px;">${escapeHtml(options?.storeAddress || "Sentra Oleh-Oleh Khas Dieng")}</div>
-        <div class="center" style="font-size: 9px;">Titik 0 Km Dieng · Layanan Antar 8 km</div>
+        <div class="center bold" style="font-size: 14px;">${escapeHtml(options?.storeName || "D OLEH - OLEH")}</div>
+        <div class="center" style="font-size: 11px;">${escapeHtml(options?.storeAddress || "Sentra Oleh-Oleh Khas Dieng")}</div>
+        <div class="center" style="font-size: 10px;">Titik 0 Km Dieng · Layanan Antar 8 km</div>
         <div class="double-divider"></div>
         
-        <div class="row"><span class="bold">Order: #${escapeHtml(order.order_number)}</span><span>${order.delivery_distance_km ? `${order.delivery_distance_km} km` : "Dieng"}</span></div>
+        <div class="row"><span>Order: #${escapeHtml(order.order_number)}</span><span>${order.delivery_distance_km ? `${order.delivery_distance_km} km` : "Dieng"}</span></div>
         <div class="row"><span>Waktu:</span><span>${escapeHtml(formatOrderTime(order.created_at))}</span></div>
         ${order.customer_name ? `<div class="row"><span>Penerima:</span><span class="bold">${escapeHtml(order.customer_name)}</span></div>` : ""}
         ${order.customer_phone ? `<div class="row"><span>WhatsApp:</span><span>${escapeHtml(order.customer_phone)}</span></div>` : ""}
-        ${order.delivery_address ? `<div style="font-size: 10px; margin-top: 2px;"><strong>Patokan Alamat:</strong> ${escapeHtml(order.delivery_address)}</div>` : ""}
-        ${order.coordinates ? `<div style="font-size: 9px; color: #444;">Titik Maps: ${order.coordinates.lat.toFixed(5)}, ${order.coordinates.lng.toFixed(5)}</div>` : ""}
+        ${order.delivery_address ? `<div style="font-size: 11px; margin-top: 2px;">Patokan Alamat: ${escapeHtml(order.delivery_address)}</div>` : ""}
+        ${order.coordinates ? `<div style="font-size: 10px; color: #222;">Titik Maps: ${order.coordinates.lat.toFixed(5)}, ${order.coordinates.lng.toFixed(5)}</div>` : ""}
         <div class="divider"></div>
 
         ${order.items
           .map(
             (item) => `
-          <div class="row bold">
+          <div class="row">
             <span>${item.qty}x ${escapeHtml(item.name)}</span>
             <span>${formatRupiah(item.subtotal)}</span>
           </div>
@@ -198,7 +198,7 @@ export function printReceiptViaBrowser(order: Order, options?: PrintOptions) {
         </div>
         <div class="row">
           <span>Status Bayar:</span>
-          <span class="bold">${order.payment_status === "settlement" ? "LUNAS" : "BELUM LUNAS"}</span>
+          <span>${order.payment_status === "settlement" ? "LUNAS" : "BELUM LUNAS"}</span>
         </div>
         ${
           order.payment_type

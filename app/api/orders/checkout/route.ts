@@ -4,6 +4,7 @@ import {
   createOrderWithStockReservation,
 } from "@/lib/order-store";
 import { generateOrderNumber } from "@/lib/utils";
+import { getDeliveryPoint } from "@/lib/delivery-points";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 import { isValidEarthCoordinates, parseJsonBodyWithLimit } from "@/lib/validation";
 import {
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
       customerPhone?: unknown;
       address?: unknown;
       coordinates?: unknown;
+      deliveryPointId?: unknown;
       items?: unknown;
       paymentType?: unknown;
       idempotencyKey?: unknown;
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: parsed.error }, { status: parsed.status });
     }
 
-    const { customerName, customerPhone, address, coordinates, items, paymentType, idempotencyKey: bodyIdemKey } = parsed.data;
+    const { customerName, customerPhone, address, coordinates, deliveryPointId, items, paymentType, idempotencyKey: bodyIdemKey } = parsed.data;
     const rawIdemKey = req.headers.get("idempotency-key") || (typeof bodyIdemKey === "string" ? bodyIdemKey : undefined);
     const idempotencyKey = rawIdemKey ? rawIdemKey.trim() : "";
     if (!idempotencyKey || !/^[a-zA-Z0-9_-]{16,128}$/.test(idempotencyKey)) {
@@ -79,6 +81,10 @@ export async function POST(req: NextRequest) {
     if (typeof address !== "string" || address.trim().length < 8 || address.trim().length > 500) {
       errors.push("Alamat harus 8-500 karakter");
     }
+    const selectedPoint = deliveryPointId == null ? undefined : getDeliveryPoint(deliveryPointId);
+    if (deliveryPointId != null && !selectedPoint) {
+      errors.push("Titik pertemuan tidak dikenal");
+    }
     if (!isValidEarthCoordinates(coordinates)) {
       errors.push("Koordinat lokasi tidak valid");
     }
@@ -93,7 +99,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Data pesanan tidak valid.", details: errors }, { status: 422 });
     }
 
-    const validatedCoords = coordinates as { lat: number; lng: number };
+    const validatedCoords = selectedPoint?.coordinates ?? coordinates as { lat: number; lng: number };
     const validatedItems = items as Array<{ productId?: unknown; qty?: unknown }>;
 
     for (const item of validatedItems) {

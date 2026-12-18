@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import confetti from "canvas-confetti";
 import DeliveryLocationPicker from "@/components/customer/DeliveryLocationPicker";
+import { DELIVERY_POINTS, getDeliveryPoint, type DeliveryPointId } from "@/lib/delivery-points";
 import { Flaticon } from "@/components/ui/Flaticon";
 import { BrandLogoIcon } from "@/components/ui/BrandLogo";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +49,8 @@ export default function CatalogPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [payment, setPayment] = useState<"qris" | "cod">("qris");
+  const [deliveryMode, setDeliveryMode] = useState<"meeting-point" | "manual-location">("meeting-point");
+  const [selectedDeliveryPoint, setSelectedDeliveryPoint] = useState<DeliveryPointId>(DELIVERY_POINTS[0].id);
   const [hasUncertainCheckout, setHasUncertainCheckout] = useState(false);
   const [uncertainMismatch, setUncertainMismatch] = useState(false);
   const [createdSuccessOrder, setCreatedSuccessOrder] = useState<CheckoutSuccessDisplayState | null>(null);
@@ -233,8 +236,13 @@ export default function CatalogPage() {
     event.preventDefault();
     setError("");
     const f = new FormData(event.currentTarget);
-    const lat = Number(f.get("lat"));
-    const lng = Number(f.get("lng"));
+    const selectedPoint = deliveryMode === "meeting-point" ? getDeliveryPoint(selectedDeliveryPoint) : undefined;
+    const lat = selectedPoint?.coordinates.lat ?? Number(f.get("lat"));
+    const lng = selectedPoint?.coordinates.lng ?? Number(f.get("lng"));
+    const addressDetail = String(f.get("addressDetail") || "").trim();
+    const address = deliveryMode === "meeting-point"
+      ? `${selectedPoint?.name || ""}${addressDetail ? ` — ${addressDetail}` : ""}`
+      : String(f.get("address") || "");
     const orderItemsPayload = products
       .filter((p) => cart[p.id])
       .map((p) => ({ productId: p.id, qty: cart[p.id] }));
@@ -243,7 +251,7 @@ export default function CatalogPage() {
     const payloadHash = computeClientPayloadHash({
       customerName: String(f.get("name") || ""),
       customerPhone: String(f.get("phone") || ""),
-      address: String(f.get("address") || ""),
+      address,
       coordinates: { lat, lng },
       paymentType: payment,
       items: orderItemsPayload,
@@ -275,8 +283,9 @@ export default function CatalogPage() {
         body: JSON.stringify({
           customerName: f.get("name"),
           customerPhone: f.get("phone"),
-          address: f.get("address"),
+          address,
           coordinates: { lat, lng },
+          deliveryPointId: selectedPoint?.id || null,
           paymentType: payment,
           idempotencyKey: activeIdemKey,
           items: orderItemsPayload,
@@ -796,7 +805,7 @@ export default function CatalogPage() {
               Pesanan Berhasil Dibuat!
             </h2>
             <p className="mt-2 text-xs sm:text-sm text-[#727168] leading-relaxed">
-              Terima kasih, <strong>{createdSuccessOrder.customerName}</strong>! Pesanan oleh-oleh Anda telah kami catat dan segera disiapkan untuk diantar ke penginapan Anda di Dieng.
+              Terima kasih, <strong>{createdSuccessOrder.customerName}</strong>! Pesanan Anda telah dicatat sebagai satu order dan akan diserahkan di lokasi pilihan Anda.
             </p>
 
             {/* Order Details Card */}
@@ -945,18 +954,50 @@ export default function CatalogPage() {
                           1
                         </span>
                         <p className="text-xs font-bold uppercase tracking-wider text-[#63530f]">
-                          Titik Pasti Pengantaran (Google Maps)
+                          Lokasi Penyerahan Pesanan
                         </p>
                       </div>
                       <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-200">
-                        Wajib · Koordinat Akurat
+                        Wajib
                       </span>
                     </div>
                     <p className="mb-2.5 text-[11px] text-[#7a7457] leading-relaxed">
-                      Geser atau ketuk peta di bawah agar kurir Karika Dieng sampai tepat di lokasi Anda.
+                      Pesanan ini tetap satu order milik Anda. Pilih satu titik temu atau bagikan lokasi lain secara manual.
                     </p>
-
-                    <DeliveryLocationPicker />
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <button type="button" onClick={() => setDeliveryMode("meeting-point")} className={`rounded-lg border p-3 text-left text-xs font-semibold ${deliveryMode === "meeting-point" ? "border-[#E25C00] bg-orange-50 text-[#7a3515]" : "border-[#dedbd0] bg-white text-[#57564f]"}`}>Pilih titik pertemuan</button>
+                      <button type="button" onClick={() => setDeliveryMode("manual-location")} className={`rounded-lg border p-3 text-left text-xs font-semibold ${deliveryMode === "manual-location" ? "border-[#E25C00] bg-orange-50 text-[#7a3515]" : "border-[#dedbd0] bg-white text-[#57564f]"}`}>Bagikan lokasi manual</button>
+                    </div>
+                    {deliveryMode === "meeting-point" ? (
+                      <div className="mt-3 space-y-2">
+                        <label htmlFor="delivery-point" className="block text-xs font-semibold text-[#57564f]">Pilih satu lokasi pertemuan</label>
+                        <select id="delivery-point" name="deliveryPointId" value={selectedDeliveryPoint} onChange={(e) => setSelectedDeliveryPoint(e.target.value as DeliveryPointId)} className="h-11 w-full rounded-lg border border-[#dedbd0] bg-white px-3 text-sm text-[#292a23] focus:border-[#E25C00] focus:outline-none">
+                          {DELIVERY_POINTS.map((point) => <option key={point.id} value={point.id}>{point.name}</option>)}
+                        </select>
+                        <a href={getDeliveryPoint(selectedDeliveryPoint)?.mapsUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[#d8d5ca] bg-white px-3 text-xs font-semibold text-[#292a23] transition hover:bg-[#f8f7f2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E25C00]">Lihat titik pilihan di Google Maps</a>
+                        <div className="overflow-hidden rounded-xl border border-[#dedbd0] bg-white">
+                          <p className="px-3 py-2 text-xs font-semibold text-[#68675f]">Pratinjau titik pertemuan</p>
+                          <iframe
+                            key={selectedDeliveryPoint}
+                            title={`Pratinjau peta ${getDeliveryPoint(selectedDeliveryPoint)?.name ?? "titik pertemuan"}`}
+                            src={`https://maps.google.com/maps?q=${getDeliveryPoint(selectedDeliveryPoint)?.coordinates.lat},${getDeliveryPoint(selectedDeliveryPoint)?.coordinates.lng}&z=16&output=embed`}
+                            loading="lazy"
+                            referrerPolicy="no-referrer-when-downgrade"
+                            tabIndex={-1}
+                            aria-hidden="true"
+                            className="pointer-events-none block h-44 w-full border-0"
+                          />
+                        </div>
+                        <input type="hidden" name="lat" value={getDeliveryPoint(selectedDeliveryPoint)?.coordinates.lat ?? ""} />
+                        <input type="hidden" name="lng" value={getDeliveryPoint(selectedDeliveryPoint)?.coordinates.lng ?? ""} />
+                        <input type="hidden" name="address" value={getDeliveryPoint(selectedDeliveryPoint)?.name ?? ""} />
+                      </div>
+                    ) : (
+                      <div className="mt-3 space-y-2">
+                        <DeliveryLocationPicker />
+                        <p className="text-xs leading-relaxed text-[#68675f]">Jika perlu, bagikan share location WhatsApp kepada admin saat konfirmasi pesanan.</p>
+                      </div>
+                    )}
                   </div>
 
                   {/* Step 3: Detail Alamat Tambahan / Patokan */}
@@ -971,14 +1012,14 @@ export default function CatalogPage() {
                         </p>
                       </div>
                       <span className="text-[10px] text-[#88877e]">
-                        Keterangan homestay/ruangan
+                          Patokan tambahan (opsional)
                       </span>
                     </div>
                     <textarea
-                      name="address"
-                      required
-                      minLength={5}
-                      placeholder="Contoh: Homestay Dieng Pass Lt. 2 kamar No. 5, atau di samping gapura desa..."
+                      name={deliveryMode === "meeting-point" ? "addressDetail" : "address"}
+                      required={deliveryMode === "manual-location"}
+                      minLength={deliveryMode === "manual-location" ? 5 : undefined}
+                      placeholder={deliveryMode === "meeting-point" ? "Contoh: memakai jaket merah (opsional)" : "Keterangan lokasi / patokan sekitar"}
                       className="min-h-18 w-full rounded-xl border border-[#dedbd0] p-3 text-sm outline-none focus:border-[#E25C00] bg-[#faf9f5]"
                     />
                   </div>

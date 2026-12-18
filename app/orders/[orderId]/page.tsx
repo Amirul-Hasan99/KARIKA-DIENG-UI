@@ -10,6 +10,7 @@ import { BrandLogoIcon } from "@/components/ui/BrandLogo";
 import { Order } from "@/types";
 import { downloadElementAsPng } from "@/lib/download-card-image";
 import { canBuyerModifyOrder, getBuyerModificationBlockedReason } from "@/lib/order-state-machine";
+import { getDeliveryPointForAddress } from "@/lib/delivery-points";
 
 const paymentLabels: Record<string, string> = {
   pending: "Menunggu Pembayaran",
@@ -474,7 +475,13 @@ export default function OrderTrackingPage() {
     const adminPhone = (storeSettings?.admin_whatsapp || "083122046357")
       .replace(/\D/g, "")
       .replace(/^0/, "62");
-    const directAdminChat = `https://wa.me/${adminPhone}`;
+    const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+    const orderMapsUrl = selectedPoint?.mapsUrl || (order.coordinates
+      ? `https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}`
+      : "");
+    const directAdminChat = `https://wa.me/${adminPhone}?text=${encodeURIComponent(
+      `Halo Admin D OLEH - OLEH, saya ingin membahas pesanan #${order.order_number}.\nLokasi penyerahan: ${order.delivery_address || "Belum tercatat"}${orderMapsUrl ? `\nGoogle Maps: ${orderMapsUrl}` : ""}`
+    )}`;
     const isQris = order.payment_type === "qris";
     const hasPersistedProof = Boolean(order.payment_proof_url || order.payment_proof_uploaded_at);
     const isAlreadyConfirmed = order.payment_status === "settlement";
@@ -486,7 +493,7 @@ export default function OrderTrackingPage() {
     } catch {}
     if (alreadyContacted) {
       setHasContactedAdmin(true);
-      window.open(directAdminChat, "_blank", "noopener,noreferrer");
+      window.open(wa, "_blank", "noopener,noreferrer");
       return;
     }
 
@@ -495,7 +502,7 @@ export default function OrderTrackingPage() {
     } catch {}
     setHasContactedAdmin(true);
 
-    // First confirmation opens the template; later contacts open a blank admin chat.
+    // Each contact keeps the order number and its selected delivery location in the message.
     if (hasPersistedProof || isAlreadyConfirmed || !isQris || !paymentProof) {
       window.open(wa, "_blank", "noopener,noreferrer");
       return;
@@ -553,10 +560,7 @@ export default function OrderTrackingPage() {
           }
         } catch {}
         setProofUploadError("");
-        const adminPhone = (storeSettings?.admin_whatsapp || "083122046357")
-          .replace(/\D/g, "")
-          .replace(/^0/, "62");
-        window.open(`https://wa.me/${adminPhone}`, "_blank", "noopener,noreferrer");
+        window.open(directAdminChat, "_blank", "noopener,noreferrer");
         return;
       }
       setProofUploadError(msg);
@@ -595,9 +599,10 @@ export default function OrderTrackingPage() {
           )
           .join("\n");
 
-        const mapsLink = order.coordinates
+        const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+        const mapsLink = selectedPoint?.mapsUrl || (order.coordinates
           ? `https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}`
-          : "Sesuai titik penginapan Dieng";
+          : "Sesuai titik penyerahan pada pesanan");
 
         const proofText = isCod
           ? "- Pembayaran: Tunai (COD) disiapkan saat kurir tiba"
@@ -712,7 +717,7 @@ Mohon segera di-ACC dan diproses kurir pengantarannya ya Admin. Terima kasih ban
               </p>
               <div className="pt-1">
                 <a
-                  href={`https://wa.me/${(storeSettings as { admin_whatsapp?: string } | null)?.admin_whatsapp?.replace(/\D/g, "").replace(/^0/, "62") || "6283122046357"}`}
+                  href={`https://wa.me/${(storeSettings as { admin_whatsapp?: string } | null)?.admin_whatsapp?.replace(/\D/g, "").replace(/^0/, "62") || "6283122046357"}?text=${encodeURIComponent(`Halo Admin D OLEH - OLEH, saya perlu bantuan membuka detail pesanan #${orderId}. Mohon bantu cek titik penyerahan yang dipilih pada order ini.`)}`}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition"
@@ -839,9 +844,10 @@ Mohon segera di-ACC dan diproses kurir pengantarannya ya Admin. Terima kasih ban
                               const itemsText = order.items
                                 .map((i) => `- ${i.name} (${i.qty} paket)`)
                                 .join("\n");
-                              const mapsText = order.coordinates
+                              const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+                              const mapsText = selectedPoint?.mapsUrl || (order.coordinates
                                 ? `https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}`
-                                : "-";
+                                : "-" );
                               const methodText =
                                 order.payment_type === "cod" || order.payment_type === "cash"
                                   ? "COD (Bayar Tunai saat Kurir Tiba)"

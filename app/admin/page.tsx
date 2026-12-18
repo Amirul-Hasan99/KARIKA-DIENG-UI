@@ -13,6 +13,7 @@ import Flaticon from "@/components/ui/Flaticon";
 import { KarikaProduct, INITIAL_KARIKA_PRODUCTS, KARIKA_CATEGORIES } from "@/lib/karika-products-data";
 import { Courier } from "@/types";
 import { DEFAULT_COURIERS } from "@/lib/couriers";
+import { getDeliveryPointForAddress } from "@/lib/delivery-points";
 
 export default function AdminDashboardPage() {
   const {
@@ -414,9 +415,10 @@ export default function AdminDashboardPage() {
 
   // Generate WhatsApp Assignment link for selected Courier
   const getAssignCourierWhatsAppUrl = (order: Order, courier: Courier) => {
-    const gmapsUrl = order.coordinates
+    const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+    const gmapsUrl = selectedPoint?.mapsUrl || (order.coordinates
       ? `https://www.google.com/maps/dir/?api=1&destination=${order.coordinates.lat},${order.coordinates.lng}`
-      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.delivery_address || "Dieng Wonosobo")}`;
+      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.delivery_address || "Dieng Wonosobo")}`);
 
     const itemsText = order.items
       .map((item) => `- ${item.name} (${item.qty} paket)`)
@@ -445,7 +447,10 @@ ${gmapsUrl}
 *RINCIAN PAKET OLEH-OLEH:*
 ${itemsText}
 
-Mohon kurir segera ambil paket di sentra D OLEH - OLEH dan meluncur ke lokasi pembeli. Hubungi pembeli jika sudah dekat lokasi. Terima kasih!`;
+*TEMPLATE PESAN KURIR KE PEMBELI:*
+Halo Kak ${order.customer_name || "Pelanggan"}, saya kurir untuk pesanan #${order.order_number}. Saya akan menyerahkan pesanan di ${order.delivery_address || "titik yang dipilih pada pesanan"}. Lokasi Maps: ${gmapsUrl}
+
+Mohon kurir segera ambil paket di sentra D OLEH - OLEH dan meluncur ke lokasi pembeli. Silakan salin template di atas saat menghubungi pembeli. Terima kasih!`;
 
     const cleanPhone = courier.phone.replace(/\D/g, "").replace(/^0/, "62");
     return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
@@ -631,6 +636,10 @@ Mohon kurir segera ambil paket di sentra D OLEH - OLEH dan meluncur ke lokasi pe
       .map((item) => `- ${item.name}\n  ${item.qty} paket x ${formatRupiah(item.price)} = ${formatRupiah(item.subtotal)}`)
       .join("\n");
 
+    const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+    const orderMapsUrl = selectedPoint?.mapsUrl || (order.coordinates
+      ? `https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}`
+      : "Peta tidak tersedia");
     const message = `*STRUK PEMBAYARAN RESMI - DIOLEH - OLEH DIENG*
 Sentra Oleh-Oleh Khas Dataran Tinggi Dieng & Wonosobo
 Titik 0 Km Dieng · Telp/WA Toko: 0831-2204-6357
@@ -649,7 +658,7 @@ TOTAL PEMBAYARAN : ${formatRupiah(order.total_amount)}
 ================================
 *ALAMAT TUJUAN PENGANTARAN:*
 ${order.delivery_address || "Kawasan Dataran Tinggi Dieng"}
-${order.coordinates ? `Koordinat: ${order.coordinates.lat.toFixed(5)}, ${order.coordinates.lng.toFixed(5)}` : ""}
+${order.coordinates ? `Titik Google Maps: ${orderMapsUrl}` : ""}
 
 *STATUS PENGIRIMAN:*
 Pesanan Anda telah kami terima & di-ACC dengan baik. Kurir sedang menyiapkan paket oleh-oleh hangat Anda dan segera meluncur ke lokasi!
@@ -659,6 +668,22 @@ ${trackingUrl}
 
 Matur nuwun sanget sampun blonjo wonten Dioleh - oleh Dieng! Selamat menikmati liburan di Dieng.`;
 
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+  };
+
+  const getBuyerChatWhatsAppUrl = (order: Order) => {
+    const cleanPhone = (order.customer_phone || "").replace(/\D/g, "").replace(/^0/, "62");
+    if (!cleanPhone) return "#";
+    const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+    const mapsUrl = selectedPoint?.mapsUrl || (order.coordinates
+      ? `https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}`
+      : "");
+    const message = `Halo Kak ${order.customer_name || "Pelanggan"}, kami menghubungi terkait pesanan #${order.order_number}.
+
+*Lokasi penyerahan pesanan:*
+${order.delivery_address || "Belum tercatat"}${mapsUrl ? `\nTitik Google Maps: ${mapsUrl}` : ""}
+
+Silakan balas pesan ini jika perlu bantuan terkait lokasi atau pesanan.`;
     return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
   };
 
@@ -676,6 +701,10 @@ Matur nuwun sanget sampun blonjo wonten Dioleh - oleh Dieng! Selamat menikmati l
       .join("\n");
 
     const isCashOrCod = order.payment_type === "cash" || order.payment_type === "cod";
+    const selectedPoint = getDeliveryPointForAddress(order.delivery_address);
+    const orderMapsUrl = selectedPoint?.mapsUrl || (order.coordinates
+      ? `https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}`
+      : "");
 
     // Cari kurir pengantar yang ditugaskan ke order ini
     const assignedCourierId = selectedCouriers[order.id] || order.courier_id;
@@ -700,7 +729,7 @@ ${itemsSummary}
 
 *ALAMAT & TITIK PENGANTARAN:*
 ${order.delivery_address || "Kawasan Penginapan Dataran Tinggi Dieng"}
-${order.coordinates ? `Titik Google Maps: https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}` : ""}${courierInfo}
+${orderMapsUrl ? `Titik Google Maps: ${orderMapsUrl}` : ""}${courierInfo}
 Mohon kesediaannya menunggu di titik pengiriman yang telah ditentukan, serta mempersiapkan uang tunai pas sebesar *${formatRupiah(order.total_amount)}* saat kurir kami tiba di lokasi pengantaran ya Kak.
 
 Kurir kami sedang menyiapkan paket oleh-oleh hangat Anda dan segera meluncur ke lokasi. Pantau status live kurir di link ini:
@@ -719,7 +748,7 @@ ${itemsSummary}
 
 *ALAMAT & TITIK PENGANTARAN:*
 ${order.delivery_address || "Kawasan Penginapan Dataran Tinggi Dieng"}
-${order.coordinates ? `Titik Google Maps: https://www.google.com/maps/search/?api=1&query=${order.coordinates.lat},${order.coordinates.lng}` : ""}${courierInfo}
+${orderMapsUrl ? `Titik Google Maps: ${orderMapsUrl}` : ""}${courierInfo}
 Saat ini pesanan Anda sedang dikemas dengan rapi dan higienis. Kurir kami segera berangkat dalam perjalanan menuju lokasi Anda. Mohon ditunggu kedatangan kurir kami ya Kak! 🛵
 
 Pantau status live perjalanan kurir di link ini:
@@ -2025,7 +2054,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                               </button>
                               {order.customer_phone && (
                                 <a
-                                  href={`https://wa.me/${order.customer_phone.replace(/\D/g, "").replace(/^0/, "62")}`}
+                                  href={getBuyerChatWhatsAppUrl(order)}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="flex items-center justify-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white p-2 text-xs font-bold transition shadow-xs"
@@ -3468,9 +3497,7 @@ Jika ada petunjuk arah atau patokan tambahan, silakan balas chat ini ya Kak. Sel
                     {selectedOrderDetail.customer_phone && (
                       <div className="flex items-center gap-2">
                         <a
-                          href={`https://wa.me/${selectedOrderDetail.customer_phone
-                            .replace(/\D/g, "")
-                            .replace(/^0/, "62")}`}
+                          href={getBuyerChatWhatsAppUrl(selectedOrderDetail)}
                           target="_blank"
                           rel="noreferrer"
                           className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-xl inline-flex items-center gap-1.5 transition shadow-xs"
