@@ -15,7 +15,7 @@ import {
 import { Flaticon } from "@/components/ui/Flaticon";
 import { BrandLogoIcon } from "@/components/ui/BrandLogo";
 import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
-import { ProductImageMeta, ProductStockBadge } from "@/components/ProductCardMeta";
+import { ProductStockBadge } from "@/components/ProductCardMeta";
 
 const featuredProducts = [
   {
@@ -360,7 +360,6 @@ export default function HomePage() {
       )}
 
       {/* Hero removed; the landing page starts with the product catalog. */}
-
       {/* FEATURED SIGNATURE PRODUCTS */}
       <section id="pilihan-favorit" className="py-12 sm:py-24 bg-[#f8f7f2]">
         <div className="mx-auto max-w-7xl px-3 sm:px-10">
@@ -405,11 +404,7 @@ export default function HomePage() {
                         (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
                       }}
                     />
-                    <ProductImageMeta
-                      category={p.group}
-                      pack={p.pack}
-                      isOutOfStock={isOutOfStock}
-                    />
+
                   </div>
 
                   <CardHeader className="p-2 sm:p-5 pb-1 sm:pb-2">
@@ -419,8 +414,10 @@ export default function HomePage() {
                     <p className="hidden sm:block text-xs text-[#737167] mt-1 line-clamp-2 leading-relaxed">
                       {p.description}
                     </p>
-                    <div className="pt-1.5 sm:pt-2">
+                    <div className="flex flex-wrap items-center gap-1 pt-1.5 sm:gap-2 sm:pt-2">
                       <ProductStockBadge stockQty={stockQty} isOutOfStock={isOutOfStock} />
+                      <span className="rounded-full bg-[#E25C00] px-2 py-1 text-[8px] font-bold text-white sm:text-[10px]">{p.group}</span>
+                      <span className="rounded-full border border-[#e8e2d4] bg-[#fffdf7] px-2 py-1 text-[8px] font-semibold text-[#292a23] sm:text-[10px]">{p.pack}</span>
                     </div>
                   </CardHeader>
                 </div>
@@ -502,31 +499,19 @@ export default function HomePage() {
             </div>
           )}
 
-          <div className="mt-10 flex justify-center">
-            <div className="max-w-md text-center">
-              <p className="mb-3 text-sm leading-relaxed text-[#66645b]">
-                Kesulitan melakukan pemesanan? Hubungi admin dengan menekan tombol Chat Admin via WhatsApp.
-              </p>
-              <a
-                href={`https://wa.me/${adminPhone.replace(/[^0-9]/g, "").startsWith("62") ? adminPhone.replace(/[^0-9]/g, "") : `62${adminPhone.replace(/[^0-9]/g, "").replace(/^0/, "")}`}?text=${encodeURIComponent("Halo Admin D OLEH-OLEH, saya ingin bertanya mengenai produk oleh-oleh Dieng.")}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-[#25D366] px-7 text-sm font-bold text-white shadow-md transition hover:bg-[#20bd5a]"
-              >
-                Chat Admin via WhatsApp
-              </a>
-            </div>
-          </div>
+      <div className="mx-auto mt-8 flex max-w-7xl flex-col items-center gap-3.5 px-5 pb-8 sm:px-10">
+        <Link href="/catalog">
+          <Button size="lg" className="h-12 rounded-2xl bg-[#282922] px-7 font-extrabold text-white shadow-lg shadow-black/10 transition hover:bg-black sm:h-14 sm:px-8">
+            <span>Pilih Oleh-Oleh Sekarang</span>
+            <Flaticon name="arrow-right" variant="rr" className="text-sm" />
+          </Button>
+        </Link>
+        <a href={`https://wa.me/${adminPhone.replace(/[^0-9]/g, "").startsWith("62") ? adminPhone.replace(/[^0-9]/g, "") : `62${adminPhone.replace(/[^0-9]/g, "").replace(/^0/, "")}`}?text=${encodeURIComponent("Halo Admin D OLEH-OLEH, saya ingin bertanya mengenai produk oleh-oleh Dieng.")}`} target="_blank" rel="noopener noreferrer" className="inline-flex h-12 items-center justify-center gap-2.5 rounded-2xl bg-[#25D366] px-6 text-sm font-black text-white shadow-lg shadow-emerald-600/30 transition hover:bg-[#20bd5a] sm:h-14 sm:px-8 sm:text-base">
+          <span>CHAT ADMIN</span>
+        </a>
+        <p className="max-w-md text-center text-xs font-medium leading-relaxed text-[#66645b] sm:text-sm">Butuh bantuan memilih atau memesan oleh-oleh? Admin kami siap membantu melalui WhatsApp.</p>
+      </div>
 
-          <div className="mt-8 text-center">
-            <Link
-              href="/catalog"
-              className="inline-flex items-center gap-2 rounded-2xl bg-[#E25C00] hover:bg-[#c84f00] text-white px-6 py-3 text-xs sm:text-sm font-extrabold shadow-md transition"
-            >
-              <Flaticon name="shop" className="text-sm" />
-              <span>Buka Katalog Lengkap</span>
-            </Link>
-          </div>
         </div>
       </section>
 
