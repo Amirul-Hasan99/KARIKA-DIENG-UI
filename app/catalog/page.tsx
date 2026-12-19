@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 import { INITIAL_KARIKA_PRODUCTS, KarikaProduct } from "@/lib/karika-products-data";
-import { ProductImageMeta, ProductStockBadge } from "@/components/ProductCardMeta";
+import { ProductStockBadge } from "@/components/ProductCardMeta";
 import {
   buildActiveOrderStoragePayload,
   buildCheckoutSuccessDisplay,
@@ -579,11 +579,6 @@ export default function CatalogPage() {
                       unoptimized
                       className="object-contain transition duration-500 group-hover:scale-105"
                     />
-                    <ProductImageMeta
-                      category={p.group}
-                      pack={p.pack}
-                      isOutOfStock={p.is_available === false || stockQty <= 0}
-                    />
                   </div>
 
                   <div className="p-2 sm:p-5 pt-2 sm:pt-4">
@@ -607,7 +602,11 @@ export default function CatalogPage() {
 
                 {p.is_available === false || stockQty <= 0 ? (
                   <div className="flex flex-col gap-1 border-t border-rose-100 p-1.5 sm:px-4 sm:py-3 bg-rose-50/70">
+                    <div className="flex flex-wrap items-center gap-1 sm:gap-2">
                     <ProductStockBadge stockQty={stockQty} isOutOfStock />
+                      <span className="max-w-full truncate rounded-full bg-[#E25C00] px-2 py-1 text-[8px] font-bold text-white sm:text-[10px]">{p.group}</span>
+                      <span className="max-w-full truncate rounded-full border border-[#e8e2d4] bg-[#fffdf7] px-2 py-1 text-[8px] font-semibold text-[#292a23] sm:text-[10px]">{p.pack}</span>
+                    </div>
                     <span className="text-[9px] sm:text-[11px] font-bold text-rose-700 flex items-center justify-center gap-1">
                       <Flaticon name="cross-circle" className="text-[10px] sm:text-xs text-rose-600" />
                       <span>Stok Kosong</span>
@@ -615,7 +614,11 @@ export default function CatalogPage() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1 sm:gap-2.5 border-t border-[#efeee9] p-1.5 sm:px-4 sm:py-3 bg-[#faf9f5]">
+                    <div className="flex flex-wrap items-center gap-1 sm:gap-2">
                     <ProductStockBadge stockQty={stockQty} isOutOfStock={false} />
+                      <span className="max-w-full truncate rounded-full bg-[#E25C00] px-2 py-1 text-[8px] font-bold text-white sm:text-[10px]">{p.group}</span>
+                      <span className="max-w-full truncate rounded-full border border-[#e8e2d4] bg-[#fffdf7] px-2 py-1 text-[8px] font-semibold text-[#292a23] sm:text-[10px]">{p.pack}</span>
+                    </div>
                     <span className="hidden sm:block text-[11px] font-bold text-[#75746d] text-center uppercase tracking-wider">
                       Tambah ke pesanan
                     </span>
