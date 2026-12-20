@@ -12,9 +12,13 @@ export function useKitchenOrders() {
   const prevOrderCountRef = useRef<number>(0);
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const isMutatingRef = useRef<boolean>(false);
+  const isFetchingRef = useRef<boolean>(false);
 
   const fetchOrdersApi = useCallback(async () => {
-    if (isMutatingRef.current) return;
+    // Keep polling requests serialized so a slow database response cannot
+    // overlap with the next interval and overwrite newer order data.
+    if (isMutatingRef.current || isFetchingRef.current) return;
+    isFetchingRef.current = true;
     try {
       const res = await fetch("/api/admin/orders", { cache: "no-store" });
       if (isMutatingRef.current) return;
@@ -50,6 +54,8 @@ export function useKitchenOrders() {
     } catch {
       setOrdersLoadError(true);
       setIsLoading(false);
+    } finally {
+      isFetchingRef.current = false;
     }
   }, [soundEnabled]);
 
@@ -57,14 +63,16 @@ export function useKitchenOrders() {
   useEffect(() => {
     void fetchOrdersApi();
 
-    // Polling interval every 2.5 seconds + tab focus / visibility sync
+    // Poll every 2.5 seconds while visible, then sync immediately on return.
     const onFocus = () => void fetchOrdersApi();
     const onVisibility = () => {
       if (document.visibilityState === "visible") void fetchOrdersApi();
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    const interval = setInterval(fetchOrdersApi, 2500);
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") void fetchOrdersApi();
+    }, 2500);
 
     return () => {
       clearInterval(interval);
