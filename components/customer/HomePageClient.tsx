@@ -1,0 +1,632 @@
+"use client";
+
+import { useState, useEffect } from "react";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Flaticon } from "@/components/ui/Flaticon";
+import { BrandLogoIcon } from "@/components/ui/BrandLogo";
+import { KarikaProduct } from "@/lib/karika-products-data";
+import { ProductStockBadge } from "@/components/ProductCardMeta";
+
+const featuredProducts = [
+  {
+    id: "carica-biasa",
+    name: "Carica Manisan Asli",
+    pack: "Isi 6 Cup × 115 g",
+    price: 22000,
+    tag: "Paling Laris",
+    image:
+      "https://ayopromo.com/show-picture?path=gambar%2Fproduk%2FcCVpzIO5LdcBNAiT9hNdNhWOmOhJh9dsMmMcDi3V.jpg",
+    desc: "Potongan pepaya gunung khas Dieng dengan kuah sirup manis alami yang segar dinikmati dingin.",
+  },
+  {
+    id: "carica-premium",
+    name: "Carica Premium Spesial",
+    pack: "Isi 6 Cup Besar",
+    price: 40000,
+    tag: "Kemasan Berbagi",
+    image:
+      "https://down-id.img.susercontent.com/file/id-11134207-7ra0k-mc7nllxauxj618",
+    desc: "Pilihan cup ukuran besar berkuah sirup melimpah, favorit keluarga saat berkunjung ke Dieng.",
+  },
+  {
+    id: "mie-ongklok",
+    name: "Mie Ongklok Instan",
+    pack: "Isi 6 Bungkus",
+    price: 78000,
+    tag: "Kuliner Legendaris",
+    image: "/images/mie-ongklok.jpg",
+    desc: "Kuah kental gurih berempah khas Wonosobo lengkap dengan ebi, tahu, dan kucai kering.",
+  },
+  {
+    id: "keripik-jamur",
+    name: "Keripik Jamur Tiram",
+    pack: "Isi 6 Bungkus",
+    price: 150000,
+    tag: "Camilan Renyah",
+    image:
+      "https://raja-wisata.com/wp-content/uploads/2024/09/Keripik-Jamur-Dieng.jpg",
+    desc: "Jamur tiram budidaya pegunungan berbalut tepung bumbu renyah, gurih tahan lama.",
+  },
+];
+
+const deliveryStatusText: Record<string, { label: string; color: string }> = {
+  pending: {
+    label: "Menunggu Konfirmasi Toko",
+    color: "bg-amber-100 text-amber-900 border-amber-300",
+  },
+  assigned: {
+    label: "Kurir Ditugaskan",
+    color: "bg-blue-100 text-blue-900 border-blue-300",
+  },
+  picked_up: {
+    label: "Kurir Dalam Perjalanan (Otw Dieng)",
+    color: "bg-purple-100 text-purple-900 border-purple-300",
+  },
+  delivered: {
+    label: "Pesanan Telah Tiba",
+    color: "bg-emerald-100 text-emerald-900 border-emerald-300",
+  },
+  failed_attempt: {
+    label: "Pengantaran Tertunda",
+    color: "bg-rose-100 text-rose-900 border-rose-300",
+  },
+};
+
+function getOrderStatusSignature(order: {
+  paymentStatus?: string;
+  orderStatus?: string;
+  deliveryStatus?: string;
+}) {
+  return `${order.paymentStatus || ""}:${order.orderStatus || ""}:${order.deliveryStatus || ""}`;
+}
+
+export default function HomePage({ initialProducts }: { initialProducts: KarikaProduct[] }) {
+  const [activeOrder, setActiveOrder] = useState<any | null>(null);
+  const [products] = useState<KarikaProduct[]>(initialProducts);
+  const [adminPhone, setAdminPhone] = useState("083122046357");
+  const [adminDisplayPhone, setAdminDisplayPhone] = useState("0831-2204-6357");
+
+  // Pagination for 9 products (3x3 grid) on Landing Page
+  const [currentProductPage, setCurrentProductPage] = useState(1);
+  const itemsPerPage = 9;
+  const totalProductPages = Math.max(1, Math.ceil(products.length / itemsPerPage));
+  const startProductIndex = (currentProductPage - 1) * itemsPerPage;
+  const paginatedProducts = products.slice(startProductIndex, startProductIndex + itemsPerPage);
+
+  const handleProductPageChange = (newPage: number) => {
+    if (newPage >= 1 && newPage <= totalProductPages) {
+      setCurrentProductPage(newPage);
+      const el = document.getElementById("pilihan-favorit");
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  };
+
+  // Load store settings. Products are rendered from the same server data used
+  // for the initial HTML so the catalog does not flash a stale built-in list.
+  useEffect(() => {
+    fetch("/api/settings", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.settings?.admin_whatsapp) {
+          setAdminPhone(d.settings.admin_whatsapp);
+          setAdminDisplayPhone(d.settings.admin_whatsapp_display || d.settings.admin_whatsapp);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const checkActiveOrder = async () => {
+      try {
+        const raw = localStorage.getItem("karika_active_order");
+        if (!raw) {
+          setActiveOrder(null);
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed.orderId) return;
+
+        // Fetch fresh status from API
+        const res = await fetch(`/api/orders/${encodeURIComponent(parsed.orderId)}`, {
+          cache: "no-store",
+        });
+        if (res.status === 404) {
+          localStorage.removeItem("karika_active_order");
+          setActiveOrder(null);
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (data.order) {
+            const nextPaymentStatus = data.order.payment_status;
+            const nextOrderStatus = data.order.order_status;
+            const nextDeliveryStatus = data.order.delivery_status || "pending";
+            const wasRestored =
+              parsed.paymentStatus === "failed" && nextPaymentStatus !== "failed";
+            const remainsRestored =
+              parsed.statusNotice === "restored" &&
+              nextPaymentStatus === "pending" &&
+              nextOrderStatus === "received" &&
+              nextDeliveryStatus === "pending";
+            const updated = {
+              orderId: data.order.id,
+              orderNumber: data.order.order_number,
+              totalAmount: data.order.total_amount,
+              paymentType: data.order.payment_type,
+              paymentStatus: nextPaymentStatus,
+              orderStatus: nextOrderStatus,
+              deliveryStatus: nextDeliveryStatus,
+              statusNotice: wasRestored || remainsRestored ? "restored" : undefined,
+              dismissedForStatus: undefined as string | undefined,
+              updatedAt: new Date().toISOString(),
+            };
+            const dismissedForCurrentStatus =
+              nextPaymentStatus !== "failed" &&
+              parsed.dismissedForStatus === getOrderStatusSignature(updated);
+            if (dismissedForCurrentStatus) {
+              updated.dismissedForStatus = parsed.dismissedForStatus;
+              setActiveOrder(null);
+            } else {
+              setActiveOrder(updated);
+            }
+            localStorage.setItem("karika_active_order", JSON.stringify(updated));
+            return;
+          }
+        }
+        setActiveOrder(parsed);
+      } catch {}
+    };
+
+    void checkActiveOrder();
+    const interval = setInterval(checkActiveOrder, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const dismissActiveOrder = () => {
+    if (activeOrder) {
+      const dismissed = {
+        ...activeOrder,
+        dismissedForStatus: getOrderStatusSignature(activeOrder),
+      };
+      localStorage.setItem("karika_active_order", JSON.stringify(dismissed));
+    }
+    setActiveOrder(null);
+  };
+  return (
+    <div className="min-h-screen bg-[#F7F5F0] text-[#1C1917] selection:bg-[#D97706] selection:text-white">
+      {/* Main Header / Navigation */}
+      <header className="sticky top-0 z-30 border-b border-[#E6E1D6] bg-[#F7F5F0]/95 backdrop-blur-md">
+        <nav className="mx-auto flex h-16 sm:h-20 max-w-7xl items-center justify-between px-3 sm:px-6 lg:px-10">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/admin/login"
+              className="flex items-center gap-2.5 sm:gap-3 group"
+              title="D OLEH - OLEH"
+            >
+              <span className="flex h-10 w-14 sm:h-12 sm:w-16 items-center justify-center shrink-0 rounded-xl overflow-hidden shadow-xs border border-[#1b3d2b]/20 bg-[#163826]">
+                <img
+                  src="/images/logo-d-oleh2.webp"
+                  alt="D OLEH-OLEH"
+                  className="h-full w-full object-cover rounded-xl transition-transform duration-300 group-hover:scale-105"
+                />
+              </span>
+              <div className="flex flex-col">
+                <span className="text-base xs:text-lg sm:text-2xl font-black tracking-tight text-[#24251f] whitespace-nowrap">
+                  D OLEH - OLEH
+                </span>
+                <span className="text-[10px] font-semibold text-[#7d7a6e] -mt-1 hidden md:inline">
+                  Sentra Oleh-Oleh Khas Dataran Tinggi
+                </span>
+              </div>
+            </Link>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-3 text-xs xl:text-sm font-semibold text-[#5c5a52]">
+            <a href="#pilihan-favorit" className="hover:text-black transition px-1 py-0.5">
+              Produk Favorit
+            </a>
+            <a
+              href="https://www.google.com/maps/search/?api=1&query=Titik+0+Dieng"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 hover:text-black transition px-1 py-0.5"
+            >
+              <Flaticon name="marker" variant="sr" className="text-xs text-[#a28b00]" />
+              Area Antar 8 km
+            </a>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Link href={activeOrder ? `/orders/${activeOrder.orderId}` : "/orders"}>
+              <Button
+                variant="outline"
+                size="default"
+                className={`relative rounded-full border font-bold text-xs h-8 sm:h-9 px-2.5 sm:px-3.5 gap-1 sm:gap-1.5 shadow-2xs transition shrink-0 ${
+                  activeOrder
+                    ? "border-amber-300 bg-amber-100/90 text-amber-900 shadow-xs"
+                    : "border-[#d8d5c7] bg-white text-[#24251f] hover:bg-[#faf9f5]"
+                }`}
+              >
+                <Flaticon name="truck-side" className="text-xs text-[#90802a]" />
+                <span className="hidden xs:inline">Pantau</span> Pesanan
+                {activeOrder && (
+                  <span className="inline-block h-2 w-2 rounded-full bg-emerald-500 animate-ping ml-0.5" />
+                )}
+              </Button>
+            </Link>
+            <Link href="/catalog">
+              <Button
+                variant="secondary"
+                size="default"
+                className="rounded-full shadow-xs hover:shadow-md transition gap-1.5 font-bold h-8 sm:h-9 px-3 sm:px-4 bg-[#E25C00] hover:bg-[#c84f00] text-white text-xs shrink-0"
+              >
+                <Flaticon name="shopping-bag" variant="sr" className="text-xs sm:text-sm" />
+                <span className="hidden sm:inline">Beli Oleh-Oleh</span>
+                <span className="sm:hidden">Beli</span>
+              </Button>
+            </Link>
+          </div>
+        </nav>
+      </header>
+
+      {/* ACTIVE ORDER LIVE TRACKING BANNER (Device notification) */}
+      {activeOrder && (
+        <aside role="status" aria-live="polite" aria-label="Status pesanan" className="mx-auto max-w-7xl px-4 pt-4 sm:px-10">
+          <div className={`rounded-2xl border-2 p-4 sm:p-5 shadow-sm ${
+            activeOrder.paymentStatus === "failed"
+              ? "border-rose-200 bg-gradient-to-r from-rose-50 via-white to-rose-50"
+              : activeOrder.statusNotice === "restored"
+                ? "border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50"
+                : "border-amber-400/40 bg-gradient-to-r from-[#fffcf2] via-white to-[#fbf9ed]"
+          }`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black text-white ${
+                    activeOrder.paymentStatus === "failed"
+                      ? "bg-rose-600"
+                      : activeOrder.statusNotice === "restored"
+                        ? "bg-emerald-700"
+                        : "bg-[#E25C00]"
+                  }`}>
+                    <Flaticon name="bell-ring" variant="sr" className="text-xs" />
+                    {activeOrder.paymentStatus === "failed"
+                      ? "PESANAN DIBATALKAN"
+                      : activeOrder.statusNotice === "restored"
+                        ? "PESANAN DIPULIHKAN"
+                        : "PESANAN AKTIF"}
+                  </span>
+                  <span className="font-mono text-xs font-bold text-slate-800">
+                    {activeOrder.orderNumber}
+                  </span>
+                </div>
+                <p className="text-xs text-[#6a685e]">
+                  {activeOrder.paymentStatus === "failed"
+                    ? "Pesanan ini dibatalkan. Buka detail untuk menghubungi admin atau membuat pesanan baru."
+                    : activeOrder.statusNotice === "restored"
+                      ? "Admin telah memulihkan pesanan ini dan mengembalikannya ke antrean toko."
+                      : `Pesanan a.n. ${activeOrder.customerName || "Pembeli"} sedang dipantau langsung dari toko Dieng.`}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Link href={`/orders/${activeOrder.orderId}`}>
+                  <Button
+                    size="sm"
+                    className="rounded-xl bg-[#292a23] hover:bg-black text-white font-bold text-xs gap-1.5"
+                  >
+                    <Flaticon name="qr" variant="sr" className="text-xs" />
+                    <span>{activeOrder.paymentStatus === "failed"
+                      ? "Lihat Status Pembatalan"
+                      : activeOrder.statusNotice === "restored"
+                        ? "Lihat Pesanan Dipulihkan"
+                        : "Lihat Detail / Bayar QRIS"}</span>
+                  </Button>
+                </Link>
+                {activeOrder.paymentStatus !== "failed" && (
+                  <button
+                    onClick={dismissActiveOrder}
+                    title="Sembunyikan notifikasi ini"
+                    aria-label="Sembunyikan notifikasi status pesanan"
+                    className="rounded-xl border border-[#dedad0] bg-white p-2 text-xs text-[#7d7a70] hover:bg-[#f5f2e8]"
+                  >
+                    <Flaticon name="cross" className="text-xs" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* Hero removed; the landing page starts with the product catalog. */}
+      {/* FEATURED SIGNATURE PRODUCTS */}
+      <section id="pilihan-favorit" className="py-12 sm:py-24 bg-[#f8f7f2]">
+        <div className="mx-auto max-w-7xl px-3 sm:px-10">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+            <div>
+              <Badge variant="default" className="bg-[#E25C00] text-white font-extrabold">
+                Koleksi Terpopuler
+              </Badge>
+              <h2 className="mt-3 text-3xl font-extrabold tracking-tight sm:text-4xl text-[#1e1f1a]">
+                Pilihan Oleh-Oleh Favorit Wisatawan
+              </h2>
+              <p className="mt-2 text-[#69665c]">
+                Produk olahan khas Dieng dan Wonosobo yang paling sering dipesan untuk buah tangan.
+              </p>
+            </div>
+            <Link href="/catalog">
+              <Button variant="outline" className="rounded-full border-[#dcd7c8] bg-white font-bold hover:bg-[#ece8dc] gap-2">
+                <span>Lihat Semua Produk di Katalog</span>
+                <Flaticon name="arrow-right" variant="rr" className="text-sm" />
+              </Button>
+            </Link>
+          </div>
+
+          {/* Product Cards Grid: Selalu 9 Kotak (3 Kolom x 3 Baris) di Mobile, Tablet & Desktop */}
+          {paginatedProducts.length > 0 ? (
+          <div className="mt-8 sm:mt-10 grid grid-cols-3 gap-2 sm:gap-4 lg:gap-6">
+            {paginatedProducts.map((p) => {
+              const stockQty = Math.max(0, Math.floor(Number(p.stock_qty ?? 0) || 0));
+              const isOutOfStock = p.is_available === false || stockQty <= 0;
+
+              return (
+              <Card
+                key={p.id}
+                className="overflow-hidden rounded-2xl sm:rounded-3xl border-[#e8e5dc] bg-white shadow-xs hover:shadow-lg transition-all duration-300 group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#eeece4]">
+                    <img
+                      src={p.image || "/images/hero-dieng.jpg"}
+                      alt={p.name}
+                      className="h-full w-full object-contain transition duration-500 group-hover:scale-105"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
+                      }}
+                    />
+
+                  </div>
+
+                  <CardHeader className="p-2 sm:p-5 pb-1 sm:pb-2">
+                    <CardTitle className="text-xs sm:text-base lg:text-lg font-extrabold text-[#24251f] group-hover:text-[#E25C00] transition leading-tight sm:leading-snug line-clamp-2 min-h-[2rem] sm:min-h-12">
+                      {p.name}
+                    </CardTitle>
+                    <p className="hidden sm:block text-xs text-[#737167] mt-1 line-clamp-2 leading-relaxed">
+                      {p.description}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1 pt-1.5 sm:gap-2 sm:pt-2">
+                      <ProductStockBadge stockQty={stockQty} isOutOfStock={isOutOfStock} />
+                      <span className="rounded-full bg-[#E25C00] px-2 py-1 text-[8px] font-bold text-white sm:text-[10px]">{p.group}</span>
+                      <span className="rounded-full border border-[#e8e2d4] bg-[#fffdf7] px-2 py-1 text-[8px] font-semibold text-[#292a23] sm:text-[10px]">{p.pack}</span>
+                    </div>
+                  </CardHeader>
+                </div>
+
+                <CardFooter className="p-2 sm:p-5 pt-1.5 sm:pt-3 border-t border-[#f1eee4] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 mt-auto">
+                  <div className="w-full sm:w-auto">
+                    <span className="text-[8px] sm:text-[10px] font-bold text-[#E25C00] uppercase tracking-wider block">
+                      Harga
+                    </span>
+                    <span className="font-mono text-xs sm:text-base lg:text-lg font-extrabold text-[#1C1917] tabular-nums">
+                      Rp{p.price.toLocaleString("id-ID")}
+                    </span>
+                  </div>
+
+                  <Link href="/catalog" className="w-full sm:w-auto">
+                    <Button
+                      size="sm"
+                      className="w-full sm:w-auto rounded-lg sm:rounded-xl font-extrabold bg-[#E25C00] text-white hover:bg-[#c84f00] h-7 sm:h-9 px-2 sm:px-4 text-[10px] sm:text-xs shadow-xs"
+                    >
+                      <span>Pesan</span>
+                      <Flaticon name="shopping-bag" variant="sr" className="text-[10px] sm:text-xs ml-1" />
+                    </Button>
+                  </Link>
+                </CardFooter>
+              </Card>
+              );
+            })}
+          </div>
+          ) : (
+            <p role="status" className="mt-8 rounded-2xl border border-[#e8e5dc] bg-white p-5 text-sm text-[#69665c]">
+              Katalog produk sedang tidak dapat dimuat. Silakan coba beberapa saat lagi.
+            </p>
+          )}
+
+          {/* Pagination Navigation Controls di Bawah 9 Produk */}
+          {totalProductPages > 1 && (
+            <div className="mt-8 flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl border border-[#e8e5dc] bg-white p-3 sm:p-4 shadow-xs">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleProductPageChange(currentProductPage - 1)}
+                  disabled={currentProductPage === 1}
+                  className="flex items-center gap-1.5 rounded-xl border border-[#dcd7c8] bg-white px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-[#24251f] hover:bg-[#faf9f5] disabled:opacity-40 disabled:cursor-not-allowed transition shadow-2xs"
+                  title="Halaman Sebelumnya"
+                >
+                  <Flaticon name="angle-small-left" className="text-sm" />
+                  <span>Sebelumnya</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleProductPageChange(currentProductPage + 1)}
+                  disabled={currentProductPage === totalProductPages}
+                  className="flex items-center gap-1.5 rounded-xl border border-[#dcd7c8] bg-white px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-[#24251f] hover:bg-[#faf9f5] disabled:opacity-40 disabled:cursor-not-allowed transition shadow-2xs"
+                  title="Halaman Berikutnya"
+                >
+                  <span>Berikutnya</span>
+                  <Flaticon name="angle-small-right" className="text-sm" />
+                </button>
+              </div>
+
+              {/* Nomor Halaman */}
+              <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto max-w-full py-0.5">
+                {Array.from({ length: totalProductPages }, (_, i) => i + 1).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => handleProductPageChange(pageNum)}
+                    className={`h-8 sm:h-9 min-w-8 sm:min-w-9 px-2 sm:px-3 rounded-xl text-xs font-bold transition flex items-center justify-center ${
+                      currentProductPage === pageNum
+                        ? "bg-[#E25C00] text-white shadow-xs"
+                        : "bg-[#faf9f5] text-[#24251f] border border-[#e4e1d7] hover:bg-[#f0eee6]"
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+              </div>
+
+              <div className="text-xs text-[#737167]">
+                Halaman <strong className="text-[#24251f]">{currentProductPage}</strong> dari{" "}
+                <strong className="text-[#24251f]">{totalProductPages}</strong>
+              </div>
+            </div>
+          )}
+
+      <div className="mx-auto mt-8 flex max-w-7xl flex-col items-center gap-3.5 px-5 pb-8 sm:px-10">
+        <Link href="/catalog">
+          <Button size="lg" className="h-12 rounded-2xl bg-[#282922] px-7 font-extrabold text-white shadow-lg shadow-black/10 transition hover:bg-black sm:h-14 sm:px-8">
+            <span>Pilih Oleh-Oleh Sekarang</span>
+            <Flaticon name="arrow-right" variant="rr" className="text-sm" />
+          </Button>
+        </Link>
+        <a href={`https://wa.me/${adminPhone.replace(/[^0-9]/g, "").startsWith("62") ? adminPhone.replace(/[^0-9]/g, "") : `62${adminPhone.replace(/[^0-9]/g, "").replace(/^0/, "")}`}?text=${encodeURIComponent("Halo Admin D OLEH-OLEH, saya ingin bertanya mengenai produk oleh-oleh Dieng.")}`} target="_blank" rel="noopener noreferrer" className="inline-flex h-12 items-center justify-center gap-2.5 rounded-2xl bg-[#25D366] px-6 text-sm font-black text-white shadow-lg shadow-emerald-600/30 transition hover:bg-[#20bd5a] sm:h-14 sm:px-8 sm:text-base">
+          <span>CHAT ADMIN</span>
+        </a>
+        <p className="max-w-md text-center text-xs font-medium leading-relaxed text-[#66645b] sm:text-sm">Butuh bantuan memilih atau memesan oleh-oleh? Admin kami siap membantu melalui WhatsApp.</p>
+      </div>
+
+        </div>
+      </section>
+
+      {/* FOOTER */}
+      <footer className="border-t border-[#e5e1d3] bg-[#f2efe4] text-[#292a23]">
+        <div className="mx-auto max-w-7xl px-5 pt-12 pb-10 sm:px-10">
+          <div className="grid gap-8 md:grid-cols-3">
+            {/* Column 1: INFORMASI */}
+            <div className="space-y-3.5">
+              <div className="space-y-2">
+                <span className="text-xs font-black uppercase tracking-wider text-[#E25C00] block">
+                  INFORMASI
+                </span>
+                <Link href="/" className="inline-flex items-center gap-2.5 sm:gap-3 group">
+                  <span className="flex h-11 w-16 sm:h-12 sm:w-18 items-center justify-center shrink-0 rounded-xl overflow-hidden shadow-xs border border-[#1b3d2b]/20 bg-[#163826]">
+                    <img
+                      src="/images/logo-d-oleh2.webp"
+                      alt="D OLEH-OLEH"
+                      className="h-full w-full object-cover rounded-xl transition-transform duration-300 group-hover:scale-105"
+                    />
+                  </span>
+                  <span className="text-xl font-black tracking-tight text-[#24251f]">
+                    D OLEH - OLEH
+                  </span>
+                </Link>
+              </div>
+              <p className="text-xs sm:text-sm text-[#66645a] leading-relaxed max-w-sm">
+                Pusat pemesanan oleh-oleh khas dataran tinggi Dieng &amp; Kabupaten Wonosobo. Layanan antar cepat ke penginapan, homestay, dan hotel dalam radius 8 km dari Titik Nol Dieng.
+              </p>
+              <div className="space-y-1.5 pt-1 text-xs text-[#545249]">
+                <div className="flex items-center gap-2 font-medium">
+                  <Flaticon name="marker" variant="sr" className="text-xs text-[#E25C00]" />
+                  <span>Titik 0 Km Dieng, Kejajar, Wonosobo, Jawa Tengah</span>
+                </div>
+                <div className="flex items-center gap-2 font-medium">
+                  <Flaticon name="clock" variant="sr" className="text-xs text-[#E25C00]" />
+                  <span>Buka Setiap Hari: 07.00 - 21.00 WIB</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Column 2: BANTUAN */}
+            <div className="space-y-3.5">
+              <h3 className="text-xs font-black uppercase tracking-wider text-[#E25C00]">
+                BANTUAN
+              </h3>
+              <ul className="space-y-2.5 text-xs sm:text-sm text-[#66645a]">
+                <li>
+                  <Link href="/orders" className="hover:text-black transition font-bold text-[#E25C00] flex items-center gap-1.5">
+                    <Flaticon name="truck-side" className="text-xs" />
+                    <span>Pantau Status Pesanan</span>
+                  </Link>
+                </li>
+                <li>
+                  <a href="#alur-pemesanan" className="hover:text-black transition">
+                    Alur &amp; Cara Pesan
+                  </a>
+                </li>
+                <li>
+                  <Link href="/catalog" className="hover:text-black transition">
+                    Minimal Belanja (5 Paket)
+                  </Link>
+                </li>
+                <li>
+                  <a
+                    href="https://www.google.com/maps/search/?api=1&query=Titik+0+Dieng"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hover:text-black transition"
+                  >
+                    Cek Titik 0 Km di Google Maps
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={`https://wa.me/${adminPhone.replace(/[^0-9]/g, "").startsWith("62") ? adminPhone.replace(/[^0-9]/g, "") : `62${adminPhone.replace(/[^0-9]/g, "").replace(/^0/, "")}`}?text=${encodeURIComponent("Halo Admin D OLEH-OLEH, saya butuh bantuan mengenai pemesanan.")}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[#15803d] font-bold hover:underline"
+                  >
+                    <Flaticon name="phone-call" variant="sr" className="text-xs" />
+                    <span>WhatsApp CS ({adminDisplayPhone})</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            {/* Column 3: METODE PEMBAYARAN */}
+            <div className="space-y-3.5">
+              <h3 className="text-xs font-black uppercase tracking-wider text-[#E25C00]">
+                METODE PEMBAYARAN
+              </h3>
+              <p className="text-xs sm:text-sm text-[#66645a] leading-relaxed">
+                Mendukung QRIS instan seluruh perbankan dan e-Wallet serta Tunai di tempat (COD).
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <span className="rounded-xl bg-white border border-[#ded9cb] px-3.5 py-1.5 text-xs font-black text-slate-800 shadow-2xs">
+                  QRIS
+                </span>
+                <span className="rounded-xl bg-white border border-[#ded9cb] px-3.5 py-1.5 text-xs font-black text-slate-800 shadow-2xs">
+                  COD (Tunai)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Copyright and Security Bar */}
+          <div className="mt-10 pt-6 border-t border-[#e2decfa0] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#7e7b70]">
+            <p>
+              &copy; {new Date().getFullYear()} D OLEH - OLEH · Sentra Oleh-Oleh Wonosobo. Seluruh hak cipta dilindungi.
+            </p>
+            <div className="flex items-center gap-4">
+              <span>Dataran Tinggi Dieng, Jawa Tengah</span>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
