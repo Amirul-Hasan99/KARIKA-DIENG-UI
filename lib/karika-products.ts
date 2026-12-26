@@ -1,10 +1,27 @@
 import fs from "fs";
 import path from "path";
+import { revalidateTag } from "next/cache";
 import { KarikaProduct, INITIAL_KARIKA_PRODUCTS, KARIKA_CATEGORIES } from "./karika-products-data";
 import { getMenuStockMap, setMenuItemAvailability } from "./order-store";
 import { ensureDatabaseSchema, getDatabaseSql } from "./db";
 
 export * from "./karika-products-data";
+
+const PRODUCTS_CACHE_TTL_MS = 10_000;
+let cachedProductsSnapshot: { products: KarikaProduct[]; expiresAt: number } | null = null;
+
+/**
+ * Invalidate both in-process SSR product cache and Next.js cache tag after
+ * product CRUD or stock changes.
+ */
+export function invalidateProductsCache(): void {
+  cachedProductsSnapshot = null;
+  try {
+    revalidateTag("products");
+  } catch {
+    // Ignore outside Next.js request/runtime context (e.g., CLI scripts or tests)
+  }
+}
 
 const PRODUCTS_FILE_PATH = path.join(process.cwd(), "data", "products.json");
 
@@ -108,6 +125,27 @@ export async function getAllKarikaProducts(): Promise<KarikaProduct[]> {
   }));
 }
 
+/**
+ * Short-lived cached product read for SSR pages (`/` and `/catalog`) so
+ * navigating between landing page and catalog does not block on repeated DB queries.
+ */
+export async function getCachedKarikaProducts(): Promise<KarikaProduct[]> {
+  if (
+    process.env.NODE_ENV !== "test" &&
+    cachedProductsSnapshot &&
+    Date.now() < cachedProductsSnapshot.expiresAt
+  ) {
+    return cachedProductsSnapshot.products;
+  }
+
+  const products = await getAllKarikaProducts();
+  cachedProductsSnapshot = {
+    products,
+    expiresAt: Date.now() + PRODUCTS_CACHE_TTL_MS,
+  };
+  return products;
+}
+
 export function getAllKarikaProductsSync(): KarikaProduct[] {
   const products = readLocalProducts();
   return products.map((prod) => ({
@@ -186,6 +224,7 @@ export async function createKarikaProduct(productData: {
   }
 
   setMenuItemAvailability(newProduct.id, newProduct.is_available);
+  invalidateProductsCache();
   return newProduct;
 }
 
@@ -224,6 +263,7 @@ export async function updateKarikaProduct(
       if (!rows.length) return null;
       const row: any = rows[0];
       if (normalizedUpdates.is_available !== undefined) setMenuItemAvailability(id, normalizedUpdates.is_available);
+      invalidateProductsCache();
       return {
         id: row.id,
         name: row.name,
@@ -271,6 +311,7 @@ export async function updateKarikaProduct(
     setMenuItemAvailability(id, normalizedUpdates.is_available);
   }
 
+  invalidateProductsCache();
   return merged;
 }
 
@@ -280,6 +321,7 @@ export async function deleteKarikaProduct(id: string): Promise<boolean> {
     try {
       await ensureDatabaseSchema();
       const rows = await sql`DELETE FROM products WHERE id = ${id} RETURNING id;`;
+      if (rows.length > 0) invalidateProductsCache();
       return rows.length > 0;
     } catch (e) {
       console.error("[products] PostgreSQL delete failed.", e);
@@ -295,5 +337,6 @@ export async function deleteKarikaProduct(id: string): Promise<boolean> {
   const filtered = local.filter((p) => p.id !== id);
   const found = filtered.length !== local.length;
   saveLocalProducts(filtered);
+  if (found) invalidateProductsCache();
   return found;
 }

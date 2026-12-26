@@ -425,7 +425,10 @@ export default function HomePage({ initialProducts }: { initialProducts: KarikaP
                     </span>
                   </div>
 
-                  <Link href="/catalog" className="w-full sm:w-auto">
+                  <Link
+                    href={`/catalog?page=${currentProductPage}&product=${encodeURIComponent(p.id)}`}
+                    className="w-full sm:w-auto"
+                  >
                     <Button
                       size="sm"
                       className="w-full sm:w-auto rounded-lg sm:rounded-xl font-extrabold bg-[#E25C00] text-white hover:bg-[#c84f00] h-7 sm:h-9 px-2 sm:px-4 text-[10px] sm:text-xs shadow-xs"

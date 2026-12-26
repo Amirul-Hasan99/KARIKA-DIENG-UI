@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import DeliveryLocationPicker from "@/components/customer/DeliveryLocationPicker";
 import { Flaticon } from "@/components/ui/Flaticon";
@@ -41,9 +41,13 @@ const deliveryStatusText: Record<string, { label: string; color: string }> = {
 export default function CatalogPage({
   initialProducts,
   catalogLoadError,
+  initialPage = 1,
+  initialProductId,
 }: {
   initialProducts: Product[];
   catalogLoadError: boolean;
+  initialPage?: number;
+  initialProductId?: string;
 }) {
   const [products] = useState<Product[]>(initialProducts);
   const [query, setQuery] = useState("");
@@ -100,12 +104,37 @@ export default function CatalogPage({
   );
 
   // Pagination State for 9 products per page (3x3 grid)
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState(initialPage);
+  const [highlightedProductId, setHighlightedProductId] = useState<string | null>(
+    initialProductId || null
+  );
+  const isFirstFilterEffectRef = useRef(true);
   const itemsPerPage = 9;
 
   useEffect(() => {
+    if (isFirstFilterEffectRef.current) {
+      isFirstFilterEffectRef.current = false;
+      return;
+    }
     setCurrentPage(1);
   }, [category, query]);
+
+  useEffect(() => {
+    if (!initialProductId) return;
+    const scrollTimer = setTimeout(() => {
+      const targetEl = document.getElementById(`product-${initialProductId}`);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 80);
+    const clearTimer = setTimeout(() => {
+      setHighlightedProductId((prev) => (prev === initialProductId ? null : prev));
+    }, 2600);
+    return () => {
+      clearTimeout(scrollTimer);
+      clearTimeout(clearTimer);
+    };
+  }, [initialProductId]);
 
   const totalPages = Math.max(1, Math.ceil(visible.length / itemsPerPage));
   const startIndex = (currentPage - 1) * itemsPerPage;
@@ -554,7 +583,12 @@ export default function CatalogPage({
               return (
               <article
                 key={p.id}
-                className="group overflow-hidden rounded-2xl sm:rounded-3xl border border-[#e9e7df] bg-white shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between"
+                id={`product-${p.id}`}
+                className={`group overflow-hidden rounded-2xl sm:rounded-3xl border bg-white shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between ${
+                  highlightedProductId === p.id
+                    ? "border-[#E25C00] ring-2 ring-[#E25C00] ring-offset-2 shadow-lg"
+                    : "border-[#e9e7df]"
+                }`}
               >
                 <button onClick={() => setSelected(p)} className="block w-full text-left">
                   <div className="relative aspect-[4/3] overflow-hidden bg-[#eeece4]">

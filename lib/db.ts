@@ -82,11 +82,17 @@ export function getPgPool(): Pool | null {
     const connectionString = getValidDatabaseUrl();
     if (!connectionString) return null;
 
+    const configuredMax = Number(process.env.PG_POOL_MAX);
+    const poolMax =
+      Number.isFinite(configuredMax) && configuredMax >= 1
+        ? Math.min(20, Math.floor(configuredMax))
+        : process.env.NODE_ENV === "production"
+        ? 6
+        : 5;
+
     global.__pgPool = new Pool({
       connectionString,
-      // Vercel instances are short-lived and horizontally scaled. Keep each
-      // instance's local pool small; local development can use a few clients.
-      max: process.env.NODE_ENV === "production" ? 1 : 5,
+      max: poolMax,
       idleTimeoutMillis: 15_000,
       connectionTimeoutMillis: 6_000,
     });
