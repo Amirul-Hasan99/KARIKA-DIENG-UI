@@ -4,6 +4,7 @@ import {
   createOrderWithStockReservation,
 } from "@/lib/order-store";
 import { generateOrderNumber } from "@/lib/utils";
+import { invalidateProductsCache } from "@/lib/karika-products";
 import { getDeliveryPoint } from "@/lib/delivery-points";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 import { isValidEarthCoordinates, parseJsonBodyWithLimit } from "@/lib/validation";
@@ -172,6 +173,7 @@ export async function POST(req: NextRequest) {
     });
 
     if (!replayed) {
+      invalidateProductsCache();
       setOrderAccessCookie(response, order.id, rawToken);
     } else if (!verifyOrderOwnershipFromRequest(req, order)) {
       // First response/cookie was not received by the browser (or parallel retry without cookie):

@@ -36,9 +36,14 @@ export async function middleware(request: NextRequest) {
     /^\/api\/orders\/[a-zA-Z0-9_-]+$/.test(path) &&
     request.method === "GET";
 
+  const isProductImageLookup =
+    /^\/api\/products\/[a-zA-Z0-9_-]+\/image$/.test(path) &&
+    request.method === "GET";
+
   const publicRead =
     (path === "/api/seed" && request.method === "GET") ||
     (path === "/api/products" && request.method === "GET") ||
+    isProductImageLookup ||
     (path === "/api/settings" && request.method === "GET") ||
     isIndividualOrderLookup ||
     (path === "/api/orders/search" && request.method === "GET");

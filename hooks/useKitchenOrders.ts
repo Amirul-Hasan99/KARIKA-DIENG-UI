@@ -63,7 +63,7 @@ export function useKitchenOrders() {
   useEffect(() => {
     void fetchOrdersApi();
 
-    // Poll every 2.5 seconds while visible, then sync immediately on return.
+    // Poll every 6 seconds while visible, then sync immediately on return.
     const onFocus = () => void fetchOrdersApi();
     const onVisibility = () => {
       if (document.visibilityState === "visible") void fetchOrdersApi();
@@ -72,7 +72,7 @@ export function useKitchenOrders() {
     document.addEventListener("visibilitychange", onVisibility);
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") void fetchOrdersApi();
-    }, 2500);
+    }, 6000);
 
     return () => {
       clearInterval(interval);

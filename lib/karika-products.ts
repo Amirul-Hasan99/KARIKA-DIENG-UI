@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { revalidateTag } from "next/cache";
@@ -9,6 +10,19 @@ export * from "./karika-products-data";
 
 const PRODUCTS_CACHE_TTL_MS = 10_000;
 let cachedProductsSnapshot: { products: KarikaProduct[]; expiresAt: number } | null = null;
+const rawImageCache = new Map<string, { value: string; expiresAt: number }>();
+
+function toLightSsrProduct(prod: KarikaProduct): KarikaProduct {
+  if (typeof prod.image === "string" && prod.image.startsWith("data:image/")) {
+    const hash = crypto.createHash("sha256").update(prod.image).digest("hex").slice(0, 10);
+    rawImageCache.set(prod.id, { value: prod.image, expiresAt: Date.now() + 60_000 });
+    return {
+      ...prod,
+      image: `/api/products/${encodeURIComponent(prod.id)}/image?v=${hash}`,
+    };
+  }
+  return prod;
+}
 
 /**
  * Invalidate both in-process SSR product cache and Next.js cache tag after
@@ -16,11 +30,37 @@ let cachedProductsSnapshot: { products: KarikaProduct[]; expiresAt: number } | n
  */
 export function invalidateProductsCache(): void {
   cachedProductsSnapshot = null;
+  rawImageCache.clear();
   try {
     revalidateTag("products");
   } catch {
     // Ignore outside Next.js request/runtime context (e.g., CLI scripts or tests)
   }
+}
+
+export async function getProductRawImageById(id: string): Promise<string | null> {
+  const cached = rawImageCache.get(id);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.value;
+  }
+
+  const sql = getDatabaseSql();
+  if (sql) {
+    const rows = await sql`SELECT image FROM products WHERE id = ${id} LIMIT 1`;
+    if (Array.isArray(rows) && rows[0]) {
+      const value = typeof rows[0].image === "string" ? rows[0].image : "/images/hero-dieng.jpg";
+      rawImageCache.set(id, { value, expiresAt: Date.now() + 60_000 });
+      return value;
+    }
+    return null;
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    return null;
+  }
+
+  const local = readLocalProducts().find((p) => p.id === id);
+  return local?.image || null;
 }
 
 const PRODUCTS_FILE_PATH = path.join(process.cwd(), "data", "products.json");
@@ -138,7 +178,7 @@ export async function getCachedKarikaProducts(): Promise<KarikaProduct[]> {
     return cachedProductsSnapshot.products;
   }
 
-  const products = await getAllKarikaProducts();
+  const products = (await getAllKarikaProducts()).map(toLightSsrProduct);
   cachedProductsSnapshot = {
     products,
     expiresAt: Date.now() + PRODUCTS_CACHE_TTL_MS,

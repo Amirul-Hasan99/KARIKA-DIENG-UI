@@ -385,14 +385,16 @@ export default function HomePage({ initialProducts }: { initialProducts: KarikaP
               return (
               <Card
                 key={p.id}
-                className="overflow-hidden rounded-2xl sm:rounded-3xl border-[#e8e5dc] bg-white shadow-xs hover:shadow-lg transition-all duration-300 group flex flex-col justify-between"
+                className="overflow-hidden rounded-2xl sm:rounded-3xl border-[#e8e5dc] bg-white shadow-xs hover:shadow-lg transition-shadow duration-200 group flex flex-col justify-between"
               >
                 <div>
                   <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#eeece4]">
                     <img
                       src={p.image || "/images/hero-dieng.jpg"}
                       alt={p.name}
-                      className="h-full w-full object-contain transition duration-500 group-hover:scale-105"
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-105"
                       onError={(e) => {
                         (e.target as HTMLImageElement).src = "/images/hero-dieng.jpg";
                       }}

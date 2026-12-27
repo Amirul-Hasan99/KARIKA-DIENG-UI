@@ -584,7 +584,7 @@ export default function CatalogPage({
               <article
                 key={p.id}
                 id={`product-${p.id}`}
-                className={`group overflow-hidden rounded-2xl sm:rounded-3xl border bg-white shadow-xs hover:shadow-md transition-all duration-300 flex flex-col justify-between ${
+                className={`group overflow-hidden rounded-2xl sm:rounded-3xl border bg-white shadow-xs hover:shadow-md transition-shadow duration-200 flex flex-col justify-between ${
                   highlightedProductId === p.id
                     ? "border-[#E25C00] ring-2 ring-[#E25C00] ring-offset-2 shadow-lg"
                     : "border-[#e9e7df]"
@@ -596,9 +596,11 @@ export default function CatalogPage({
                       src={p.image}
                       alt={p.name}
                       fill
+                      loading="lazy"
+                      decoding="async"
                       sizes="(max-width: 640px) 33vw, (max-width: 1024px) 33vw, 33vw"
                       unoptimized
-                      className="object-contain transition duration-500 group-hover:scale-105"
+                      className="object-contain transition-transform duration-300 group-hover:scale-105"
                     />
                   </div>
 
